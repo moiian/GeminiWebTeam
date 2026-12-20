@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
 const enc = encodeURIComponent;
 const states = {
-  READY:["在线空闲","green"],ONLINE:["在线","green"],UNKNOWN:["待检测",""],
+  DELIVERED_TO_UI:["已送达控制台","green"],READY:["在线空闲","green"],ONLINE:["在线","green"],UNKNOWN:["待检测",""],
   DELIVERING:["投递中","blue"],SESSION_OFFLINE:["窗口未开","red"],INSTANCE_OFFLINE:["已离线","red"],
   AUTH_REQUIRED:["需要登录","red"],SESSION_UNRESPONSIVE:["页面无响应","red"],ERROR:["检测异常","red"],
   BUSY_GENERATING:["生成中","amber"],BUSY_INPUT_NOT_EMPTY:["有草稿","amber"],BUSY_MCP_PENDING:["等待工具授权","amber"],
@@ -18,7 +18,7 @@ const options = (items,value) => items.map(([k,v])=>'<option value="'+esc(k)+'" 
 const time = t => new Date(t*1000).toLocaleString("zh-CN",{hour12:false});
 let info, sessions=[], queue=false, offset=0, revision=0, timer, reloadTimer, openId="", connected=false;
 const limit=30;
-const nameOf = id => info.agents[id] ? info.agents[id].name+" ("+id+")" : id;
+const nameOf = id => id==="PRODUCER"?"制作人":info.agents[id] ? info.agents[id].name+" ("+id+")" : id;
 const members = () => Object.keys(info.agents).map(k=>[k,nameOf(k)]);
 function toast(text){
   clearTimeout(timer);
@@ -48,48 +48,64 @@ function renderInfo(){
     .map(([k,v,color])=>'<span class="pill '+color+'">'+k+' <strong>'+v+'</strong></span>').join("");
   $("badge").textContent=c.errors||"";
   $("endpoints").innerHTML=Object.entries(endpoints).map(([k,e])=>
-    '<div class="row line"><div class="grow"><strong>'+esc(k)+' · '+e.port+'</strong><br><span class="light '+(e.connected?"green":"")+'">'+(e.connected?"已连接":"未连接")+'</span></div>'+
-    btn("endpoint",k,"编辑","text")+btn("launch",k,"启动 Chrome")+'</div>').join("");
+    '<div class="row line"><div class="grow"><strong>'+esc(e.label||k)+'</strong><br><small>端口 '+e.port+' · </small><span class="light '+(e.connected?"green":"")+'">'+(e.connected?"已连接":"未启动")+'</span></div>'+
+    btn("endpoint",k,"编辑","text")+btn("launch",k,"打开浏览器")+'</div>').join("");
   $("size").textContent=Object.keys(agents).length;
   $("agents").innerHTML=Object.entries(agents).map(([k,a])=>{
     const ep=a.endpoint_id||a.resolved_endpoint, port=endpoints[ep]?.port;
     return '<div class="row"><div class="line"><span class="avatar">'+esc(k.slice(0,3))+'</span><div class="member"><h3>'+esc(nameOf(k))+'</h3><span class="role">'+esc(a.badge||a.role)+'</span></div>'+badge(a.status,"light")+
-      '</div><div class="meta">'+esc(ep||"自动匹配")+(port?" : "+port:"")+'　·　'+esc(a.conversation_id.startsWith("REPLACE_WITH")?"待绑定":a.conversation_id)+'</div><div class="line actions">'+
+      '</div><div class="meta">'+esc(endpoints[ep]?.label||ep||"自动匹配")+(port?" : "+port:"")+'　·　'+esc(a.conversation_id.startsWith("REPLACE_WITH")?"待绑定":a.conversation_id)+'</div><div class="line actions">'+
       btn("prompt",k,"发送身份词","primary")+btn("edit",k,"编辑角色 / 绑定会话")+'</div></div>';
-  }).join("")||'<div class="empty">添加角色后即可绑定会话</div>';
+  }).join("")||'<div class="empty">添加成员后即可绑定会话</div>';
   $("task").innerHTML=options([["","全部任务"],...info.conversations.map(c=>[c,c])],$("task").value);
-  $("who").innerHTML=options([["","全部角色"],...members()],$("who").value);
+  $("who").innerHTML=options([["","全部角色"],["PRODUCER","制作人"],...members()],$("who").value);
 }
+let batches=new Map();
 function card(m){
-  const id=m.message_id, manual=queue&&["DEAD_LETTER","NEEDS_MANUAL_REVIEW"].includes(m.status);
-  return '<article tabindex="0" data-mid="'+esc(id)+'"><div class="line"><strong>'+esc(nameOf(m.from_agent))+'</strong><span class="arrow"> → </span><strong>'+esc(nameOf(m.to_agent))+'</strong><div class="grow"></div>'+badge(m.status)+'</div>'+
-    '<div class="line meta"><span class="tag">'+esc(m.conversation_id)+'</span><span class="tag blue">'+esc(types[m.msg_type])+'</span>'+(m.delivery_mode==="inline"?"正文":"引用")+'<div class="grow"></div>'+time(m.created_at)+'</div>'+
+  const id=m.message_id, mine=m.from_agent==="PRODUCER", sender=info.agents[m.from_agent];
+  const recipients=m.targets||[m];
+  batches.set(id,recipients);
+  const statusList=recipients.map(t=>'<span class="mention">@'+esc(nameOf(t.to_agent))+'</span>'+(mine?badge(t.status):"")).join("");
+  const avatar=mine?"我":m.from_agent.slice(0,3);
+  const role=mine?(m.producer_mode==="ask_reply"?"要求回复":"指示"):(sender?.badge||sender?.role||"成员");
+  const manual=queue&&["DEAD_LETTER","NEEDS_MANUAL_REVIEW"].includes(m.status);
+  return '<article class="'+(mine?"mine":"other")+'" data-mid="'+esc(id)+'"><span class="face">'+esc(avatar)+'</span><div class="msg">'+
+    '<div class="line by"><b>'+esc(nameOf(m.from_agent))+'</b><span class="role" title="'+esc(role)+'">'+esc(role)+'</span></div>'+
+    '<div class="line recipients">'+statusList+'</div><div class="balloon">'+
+    '<div class="line meta"><span>'+esc(m.conversation_id)+'</span>· '+esc(types[m.msg_type])+' · '+time(m.created_at)+(m.delivery_mode==="reference"?" · 引用":"")+'</div>'+
     '<div class="contents"><div class="preview">'+esc(m.preview)+'</div></div>'+
+    '<div class="line foot"><button type="button" class="text expand">'+(m.truncated?"展开全文":"查看详情")+'</button><div class="grow"></div>'+(mine?"":badge(m.status))+'</div>'+
     (queue&&m.last_error?'<div class="danger">'+esc(m.last_error)+'</div>':"")+
-    (manual?'<div class="actions line">'+btn("mark-delivered",id,"标记已投递")+btn("requeue",id,"重新排队")+'</div>':"")+'</article>';
+    (manual?'<div class="actions line">'+btn("mark-delivered",id,"标记已投递")+btn("requeue",id,"重新排队")+'</div>':"")+'</div></div></article>';
 }
 async function expand(el){
   const id=el.dataset.mid;
-  const m=await api("messages/"+enc(id));
+  const records=await Promise.all(batches.get(id).map(t=>api("messages/"+enc(t.message_id))));
   if(id!==openId)return;
+  const m=records[0];
   el.classList.add("open");
-  el.querySelector(".contents").innerHTML='<div class="full">'+esc(m.body)+'</div><div class="meta">消息 ID　'+esc(id)+'<br>回复　'+esc(m.reply_to||"无")+
-    m.attachments.map(p=>'<br>附件　'+esc(p)).join("")+'</div><div class="timeline">'+m.events.map(e=>time(e.created_at)+"　"+esc(states[e.to_status]?.[0]||e.to_status)+"　"+esc(e.detail)).join("<br>")+'</div>';
+  el.querySelector(".expand").textContent="收起";
+  el.querySelector(".contents").innerHTML='<div class="full">'+esc(m.body)+'</div>'+
+    (m.attachments||[]).map(p=>'<div class="meta">附件　'+esc(p)+'</div>').join("")+
+    records.map(r=>'<div class="meta">@'+esc(nameOf(r.to_agent))+' · ID　'+esc(r.message_id)+'<br>回复　'+esc(r.reply_to||"无")+'</div><div class="timeline">'+r.events.map(e=>time(e.created_at)+"　"+esc(states[e.to_status]?.[0]||e.to_status)+"　"+esc(e.detail)).join("<br>")+'</div>').join("");
 }
 async function load(board=true){
   const token=++revision;
-  const query=new URLSearchParams({conversation:$("task").value,agent:$("who").value,status:queue?"queue":$("status").value,offset,limit});
+  const query=new URLSearchParams({conversation:$("task").value,agent:$("who").value,status:queue?"queue":$("status").value,offset,limit,grouped:!queue});
   const [snapshot,rows,dead]=await Promise.all([api("overview"),board?api("messages?"+query):null,board&&queue?api("deadletters"):[]]);
   if(token!==revision)return;
-  info=snapshot;renderInfo();
+  info=snapshot;renderInfo();renderComposer();
   $("sync").textContent=(connected?"实时连接":"重新连接中")+" · "+new Date().toLocaleTimeString("zh-CN",{hour12:false});
   if(!rows)return;
   $("dead").innerHTML=dead.map(d=>'<div class="issue"><b>'+esc(d.name)+'</b><pre>'+esc(d.reason)+'</pre></div>').join("");
-  $("messages").innerHTML=rows.map(card).join("")||'<div class="empty"><strong>'+(queue?"没有待处理的消息":"暂无通信记录")+'</strong>'+(queue?"新异常会自动出现在这里":"使用快捷发信，或等待成员写入信箱")+'</div>';
-  $("prev").disabled=!offset;$("next").disabled=rows.length<limit;
+  const stream=$("stream"),top=stream.scrollTop,stick=follow;
+  batches.clear();
+  $("messages").innerHTML=(queue?rows:rows.reverse()).map(card).join("")||'<div class="empty"><strong>'+(queue?"没有待处理的消息":"暂无通信记录")+'</strong>'+(queue?"新异常会自动出现在这里":"选择下方成员，发出第一条指示")+'</div>';
+  $("next").disabled=!offset;$("prev").disabled=rows.length<limit;
   $("page").textContent="第 "+(offset/limit+1)+" 页";
   $("page").parentElement.hidden=!offset&&rows.length<limit;
   if(openId)for(const el of document.querySelectorAll("article"))if(el.dataset.mid===openId)await expand(el);
+  stream.scrollTop=!queue&&stick&&!openId?stream.scrollHeight:top;checkScroll();
 }
 const input=(label,k,v="",attributes="")=>'<label>'+label+'<input required name="'+k+'" value="'+esc(v)+'" '+attributes+'></label>';
 const select=(label,k,pairs,v)=>'<label>'+label+'<select name="'+k+'">'+options(pairs,v)+'</select></label>';
@@ -107,10 +123,12 @@ function modal(title,html,submit,save="保存"){
 }
 function endpoint(k=""){
   const e=info.endpoints[k]||{};
-  modal(k?"编辑 Chrome 实例":"新增账号端点",input("端点 ID","endpoint_id",k,k?"readonly":'placeholder="acct_3"')+
-    input("本机端口","port",e.port||Math.max(9221,...Object.values(info.endpoints).map(x=>x.port))+1,'type="number" min="1" max="65535" '+(k?"readonly":""))+
-    '<label>用户数据目录<input name="profile_dir" placeholder="留空按端点 ID 自动生成" value="'+esc(e.profile_dir)+'"></label>',async data=>{
-      if(!k&&info.endpoints[data.endpoint_id])throw Error("端点 ID 已存在");
+  modal(k?"编辑 Google 账号":"添加 Google 账号",input("账号备注","label",e.label||"",'placeholder="如 账户 2"')+
+    '<details><summary>高级选项（端口与目录）</summary>'+
+    '<label>端口<input type="number" name="port" min="1" max="65535" placeholder="自动分配可用端口" value="'+(e.port||"")+'" '+(k?"readonly":"")+'></label>'+
+    '<label>浏览器数据目录<input name="profile_dir" placeholder="自动使用独立英文目录" value="'+esc(e.profile_dir)+'"></label></details>',async data=>{
+      if(k)data.endpoint_id=k;
+      if(!data.port)delete data.port;
       await post("endpoints",data);
     });
 }
@@ -118,41 +136,87 @@ async function scan(){
   const r=await post("discover");sessions=r.sessions;
   return r;
 }
-async function edit(k="",pick=null){
+const sessionLabel=s=>(info.endpoints[s.endpoint_id]?.label||s.endpoint_id)+" · "+(s.title||s.conversation_id);
+async function edit(k=""){
   const a=info.agents[k]||{};
-  const prompt=k?(await api("agents/"+enc(k)+"/prompt")).prompt:"";
-  const choices=()=>[["","手动输入或保留当前绑定"],...sessions.map((s,i)=>[String(i),s.endpoint_id+" · "+s.title+" · "+s.conversation_id])];
-  modal(k?"编辑角色与会话":"添加 AI 角色",input("角色 ID","agent_id",k,k?"readonly":'placeholder="A2"')+
-    input("名称","name",a.name)+input("定位","role",a.role)+select("已发现的会话","pick",choices(),pick===null?"":String(pick))+
-    btn("rescan","","重新发现已开会话","text")+select("端点","endpoint_id",[["","跨端点自动匹配"],...Object.keys(info.endpoints).map(x=>[x,x])],a.endpoint_id)+
-    input("会话 ID","conversation_id",a.conversation_id||"")+
-    '<label>专属身份词 · 清空恢复默认模板<textarea name="prompt" placeholder="保存后使用默认模板">'+esc(prompt)+'</textarea></label><small>{{agent_id}} · {{agent_name}} · {{agent_role}} · {{outbox_dir}} · {{roster_path}} · {{peers_summary}}</small>'+
-    (k?btn("delete",k,"删除角色","danger"):""),async data=>{
-      data.endpoint_id=data.endpoint_id||null;
-      if(k&&data.prompt===prompt)delete data.prompt;
+  const [defs,prompt]=await Promise.all([api("agents/defaults"),k?api("agents/"+enc(k)+"/prompt").then(v=>v.prompt):""]);
+  let choices=[];
+  const preset=k?a:defs.advisor;
+  modal(k?"编辑成员与会话":"添加成员",
+    '<label>已打开的会话<select name="pick"><option value="">正在发现会话…</option></select></label>'+
+    input("或粘贴 Gemini 会话网址 / ID","conversation_id",a.conversation_id||"",'placeholder="https://gemini.google.com/app/…"')+
+    (k?"":select("角色模板","template",[["advisor","研究顾问"],["brain","产品大脑"]],"advisor"))+
+    '<small id="exampleMember"></small><details '+(k?"open":"")+'><summary>自定义 ID / 名称 / 定位</summary>'+
+    input("成员 ID","agent_id",k||preset.agent_id,k?"readonly":"")+input("名称","name",preset.name)+input("定位","role",preset.role)+'</details>'+
+    '<details><summary>专属身份词</summary><label>清空恢复默认模板<textarea name="prompt" placeholder="使用角色模板">'+esc(prompt)+'</textarea></label><small>{{agent_id}} · {{agent_name}} · {{agent_role}} · {{outbox_dir}} · {{roster_path}} · {{peers_summary}}</small></details>'+
+    (k?btn("delete",k,"删除成员","danger"):""),async data=>{
+      const picked=choices[data.pick];
+      data.endpoint_id=picked?.endpoint_id||(data.conversation_id===a.conversation_id?a.endpoint_id:null)||null;
+      if(data.prompt===prompt)delete data.prompt;
+      if(!k)for(const field of ["agent_id","name","role"])if(data[field]===defs[data.template][field])delete data[field];
       delete data.pick;
-      await api(k?"agents/"+enc(k):"agents",k?"PUT":"POST",data);
-    });
-  const f=$("form").elements;
-  f.pick.onchange=()=>{
-    const s=sessions[f.pick.value];
-    if(s){f.endpoint_id.value=s.endpoint_id;f.conversation_id.value=s.conversation_id}
+      const saved=await api(k?"agents/"+enc(k):"agents",k?"PUT":"POST",data);
+      return saved.name+" ("+saved.agent_id+") 已保存";
+    },"确认");
+  const f=$("form").elements, pick=f.pick;
+  function preview(){$("exampleMember").textContent=f.name.value+" ("+f.agent_id.value+") · "+f.role.value}
+  preview();
+  for(const field of ["name","agent_id","role"])f[field].oninput=preview;
+  if(!k)f.template.onchange=()=>{
+    for(const field of ["name","agent_id","role"])f[field].value=defs[f.template.value][field];
+    preview();
   };
-  if(pick!==null)f.pick.onchange();
-  $("form").querySelector('[data-action="rescan"]').onclick=e=>run(async()=>{
-    await scan();f.pick.innerHTML=options(choices(),"");toast("发现 "+sessions.length+" 个会话");
-  },e.target);
+  pick.onchange=()=>{if(choices[pick.value])f.conversation_id.value=choices[pick.value].conversation_id};
+  f.conversation_id.oninput=()=>{pick.value=""};
+  const found=await scan();
+  choices=found.sessions.filter(s=>!s.bound);
+  pick.innerHTML=options([["",choices.length?"选择一个尚未绑定的会话":"没有空闲会话，可直接粘贴网址"],...choices.map((s,i)=>[String(i),sessionLabel(s)])],"");
 }
-function compose(){
-  if(!members().length)return toast("请先添加 AI 角色");
-  modal("快捷发信",select("发件人","from",members(),"Z")+select("收件人","to",members(),members().find(([k])=>k!=="Z")?.[0])+
-    input("任务号","conversation",$("task").value,'placeholder="TASK-001"')+select("消息类型","type",Object.entries(types),"task_assign")+
-    '<label>正文<textarea required name="body"></textarea></label>',async data=>{
-      await post("messages/send",data);return "已写入发件箱";
-    },"写入发件箱");
+async function quickJoin(i,template){
+  const s=sessions[i];
+  const a=await post("agents",{endpoint_id:s.endpoint_id,conversation_id:s.conversation_id,template});
+  $("dialog").close();toast("已添加 "+a.name+" ("+a.agent_id+")");await load();
 }
+const selected=new Set();
+let sending=false, follow=true, topicEdited=false;
+function updateSend(){
+  $("send").disabled=sending||!selected.size||!$("draft").value.trim()||!$("topic").value.trim();
+}
+function renderComposer(){
+  for(const id of selected)if(!Object.hasOwn(info.agents,id))selected.delete(id);
+  $("chips").innerHTML=members().map(([k,name])=>btn("mention",k,"@"+esc(name),selected.has(k)?"chosen":"")).join("")||"<small>添加成员后即可发送</small>";
+  $("topics").innerHTML=options(info.conversations.map(v=>[v,v]),"");
+  if(!topicEdited)$("topic").value=$("task").value||info.conversations[0]||"TASK-001";
+  updateSend();
+}
+$("draft").oninput=updateSend;
+$("topic").oninput=()=>{topicEdited=true;updateSend()};
+$("draft").onkeydown=e=>{
+  if(e.ctrlKey&&e.key==="Enter"&&!e.isComposing){e.preventDefault();if(!$("send").disabled)$("composer").requestSubmit()}
+};
+$("composer").onsubmit=async e=>{
+  e.preventDefault();if($("send").disabled)return;
+  sending=true;updateSend();
+  const body=$("draft").value,conversation=$("topic").value.trim();
+  try{
+    await post("messages/send",{to:[...selected],body,conversation,producer_mode:$("ask").checked?"ask_reply":"directive"});
+    if($("draft").value===body)$("draft").value="";
+    $("ask").checked=false;offset=0;follow=true;
+    $("task").value="";$("status").value="";$("who").value="";
+    topicEdited=true;
+    toast("已写入发件箱");await load();
+  }catch(err){toast(err.message)}
+  finally{sending=false;updateSend()}
+};
+function checkScroll(){
+  const el=$("stream");
+  follow=el.scrollHeight-el.scrollTop-el.clientHeight<60;
+  $("bottom").hidden=queue||(follow&&!offset);
+}
+$("stream").onscroll=checkScroll;
+$("bottom").onclick=()=>{offset=0;follow=true;openId="";run(()=>load())};
 async function tab(q){
-  queue=q;offset=0;openId="";
+  queue=q;offset=0;openId="";follow=true;$("clear").hidden=!q;$("composer").hidden=q;$("stream").scrollTop=0;
   $("feed").classList.toggle("selected",!q);$("queue").classList.toggle("selected",q);
   $("status").hidden=q;
   await load();
@@ -165,7 +229,8 @@ const actions={
   launch:async k=>{await post("endpoints/"+enc(k)+"/launch");toast("已发出启动请求，请手动打开目标对话");setTimeout(()=>run(scan),2000)},
   endpoint,edit,prompt:prompts,
   delete:async k=>{if(confirm("确定删除角色 "+k+"？")){await api("agents/"+enc(k),"DELETE");$("dialog").close();await load()}},
-  assign:async i=>edit($("form").elements["agent"+i].value,Number(i))
+  mention:k=>{if(selected.has(k))selected.delete(k);else selected.add(k);renderComposer()},
+  brain:i=>quickJoin(i,"brain"),advisor:i=>quickJoin(i,"advisor")
 };
 for(const key of ["requeue","mark-delivered"])actions[key]=async id=>{
   if(!confirm(key==="requeue"?"已确认没有提交且草稿已处理？重新排队将再次投递。":"确认该消息已在网页提交？"))return;
@@ -176,7 +241,7 @@ document.addEventListener("click",e=>{
   if(b){const fn=actions[b.dataset.action];if(fn)run(()=>fn(b.dataset.id),b);return}
   const el=e.target.closest("article");
   if(!el||window.getSelection().toString())return;
-  openId=openId===el.dataset.mid?"":el.dataset.mid;
+  follow=false;openId=openId===el.dataset.mid?"":el.dataset.mid;
   run(()=>load());
 });
 $("messages").onkeydown=e=>{if(e.key==="Enter"&&e.target.matches("article"))e.target.click()};
@@ -188,15 +253,21 @@ click("folder",()=>post("system/open-archive"));
 click("refresh",async()=>{await post("agents/refresh-status");await load();toast("已检查会话状态")});
 click("discover",async()=>{
   const r=await scan();
-  modal("发现 "+sessions.length+" 个已开会话",sessions.map((s,i)=>'<div><strong>'+esc(s.title)+'</strong><div class="meta">'+esc(s.endpoint_id+" · "+s.conversation_id)+'</div><div class="line">'+select("绑定到","agent"+i,[["","新角色"],...members()],"")+btn("assign",i,"选择会话","primary")+'</div></div>').join("")+
-    (sessions.length?"":"<p>请先启动 Chrome 并手动打开已有的 Gemini 对话。</p>")+
-    Object.keys(r.errors).map(k=>'<small>'+esc(k)+' 未连接</small>').join(""));
+  modal("发现 "+sessions.length+" 个已开会话",sessions.map((s,i)=>'<div><strong>'+esc(sessionLabel(s))+'</strong><div class="line">'+
+    (s.bound?'<small>已绑定 '+esc(nameOf(s.bound))+'</small>':btn("brain",i,"设为产品大脑")+btn("advisor",i,"加为研究顾问","primary"))+'</div></div>').join("")+
+    (sessions.length?"":"<p>请先打开浏览器并手动打开已有的 Gemini 对话。</p>")+
+    Object.keys(r.errors).map(k=>'<small>'+esc(info.endpoints[k]?.label||k)+' 未连接</small>').join(""));
 });
-click("newEndpoint",()=>endpoint());click("newAgent",()=>edit());click("write",compose);
+click("newEndpoint",()=>endpoint());click("newAgent",()=>edit());
+click("clear",async()=>{
+  if(!confirm("确认删除格式错误文件和诊断、隐藏历史死信？待处理和需人工核对的消息会保留。"))return;
+  const result=await post("deadletters/clear");offset=0;
+  toast("已清理 "+result.cleared+" 条历史死信、"+result.files+" 个文件");await load();
+});
 click("feed",()=>tab(false));click("queue",()=>tab(true));
-click("prev",()=>{offset=Math.max(0,offset-limit);return load()});
-click("next",()=>{offset+=limit;return load()});
-for(const id of ["who","task","status"])$(id).onchange=()=>run(()=>tab(queue));
+click("prev",()=>{offset+=limit;follow=true;return load()});
+click("next",()=>{offset=Math.max(0,offset-limit);follow=true;return load()});
+for(const id of ["who","task","status"])$(id).onchange=()=>{if(id==="task")topicEdited=false;run(()=>tab(queue))};
 const events=new EventSource("/api/events");
 events.onopen=()=>{connected=true;run(()=>load())};
 events.onerror=()=>{connected=false;$("sync").textContent="连接中断，正在重连…"};

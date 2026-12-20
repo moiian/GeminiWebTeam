@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gemini-mesh"
-version = "2.1.0"
+version = "2.2.0"
 requires-python = ">=3.11"
 dependencies = ["playwright>=1.45", "PyYAML>=6", "watchdog>=4", "fastapi>=0.115", "uvicorn>=0.30"]
 

@@ -17,15 +17,21 @@
 </div></header>
 <main class="wrap">
 <aside>
-<section><div class="title"><h2>Chrome 实例</h2><button class="text" id="newEndpoint">＋ 新增账号端点</button></div><div id="endpoints"></div></section>
-<section><div class="title"><h2>AI 成员 <small id="size"></small></h2><button class="text" id="newAgent">＋ 添加角色</button></div><div id="agents"></div></section>
+<section><div class="title"><h2>Google 账号</h2><button class="text" id="newEndpoint">＋ 添加账号</button></div><div id="endpoints"></div></section>
+<section><div class="title"><h2>AI 成员 <small id="size"></small></h2><button class="text" id="newAgent">＋ 添加成员</button></div><div id="agents"></div></section>
 </aside>
 <section class="board">
-<div class="tabs line"><button id="feed" class="selected">通信公告栏</button><button id="queue">待处理与异常 <b id="badge"></b></button><div class="grow"></div><button id="write" class="primary">＋ 快捷发信</button></div>
+<div class="tabs line"><button id="feed" class="selected">协作群聊</button><button id="queue">待处理与异常 <b id="badge"></b></button><div class="grow"></div><button id="clear" class="danger" hidden>清空死信与历史异常</button></div>
 <div class="filters line"><select id="task" aria-label="任务"></select><select id="who" aria-label="角色"></select><select id="status" aria-label="状态"><option value="">全部状态</option><option value="pending">进行中</option><option value="sent">已送达</option><option value="error">异常</option></select></div>
-<div id="dead"></div><div id="messages"></div>
-<div class="line pager"><button id="prev">上一页</button><small id="page"></small><button id="next">下一页</button></div>
-</section>
+<div id="stream"><div id="dead"></div><div id="messages"></div>
+</div><button id="bottom" hidden>↓ 回到底部</button><div class="line pager"><button id="prev">更早</button><small id="page"></small><button id="next">更新</button></div>
+<form id="composer">
+<div class="line" id="chips"></div>
+<textarea id="draft" aria-label="消息正文" placeholder="选择 @ 成员，输入指示或问题…" required></textarea>
+<div class="line"><input id="topic" list="topics" aria-label="任务号" placeholder="输入任务号" required><datalist id="topics"></datalist>
+<label class="line"><input type="checkbox" id="ask">要求直接回复我</label><div class="grow"></div>
+<small>Ctrl + Enter</small><button id="send" class="primary" disabled>发送</button></div>
+</form></section>
 </main>
 <dialog id="dialog"><div class="title"><h2 id="heading"></h2><button id="close" aria-label="关闭">×</button></div><form id="form"></form></dialog>
 <div id="toast" role="status"></div>

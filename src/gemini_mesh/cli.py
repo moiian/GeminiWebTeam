@@ -118,7 +118,7 @@ def main():
         elif cmd == "queue":
             show([dict(row) for row in s.db.execute("""SELECT message_id,to_agent,conversation_id,status,
                 attempt_count,next_retry_at,last_error,file_path FROM messages
-                WHERE status NOT IN ('DELIVERED_TO_WEB','REPLIED') ORDER BY rowid""")])
+                WHERE status NOT IN ('DELIVERED_TO_WEB','DELIVERED_TO_UI','REPLIED','CLEARED') ORDER BY rowid""")])
         else:
             target = SENT if cmd == "mark-delivered" else "QUEUED"
             row = s.get(args.id)
@@ -126,7 +126,7 @@ def main():
                 parser.error("消息不存在或状态不允许修改")
             if target == "QUEUED" and (row["hop_count"] > row["max_hops"] or
                     row["last_error"] in ("未知 reply_to", "回复任务或发件人不匹配") or
-                    row["to_agent"] not in cfg.agents or row["from_agent"] not in cfg.agents):
+                    row["to_agent"] not in cfg.agents or (row["from_agent"] != "PRODUCER" and row["from_agent"] not in cfg.agents)):
                 parser.error("请修正消息后使用新 ID")
             if not s.change(args.id, (row["status"],), target, "人工操作"):
                 parser.error("状态已变化，请重新查看队列")

@@ -1,6 +1,10 @@
 import sqlite3
 import time
 
+from .protocol import PRODUCER
+
+UI_SENT = "DELIVERED_TO_UI"
+
 PENDING = ("QUEUED", "DEFERRED_BUSY", "DEFERRED_OFFLINE", "FAILED_RETRYABLE")
 MANUAL = "NEEDS_MANUAL_REVIEW"
 DEAD = "DEAD_LETTER"
@@ -34,6 +38,15 @@ class Store:
         CREATE TABLE IF NOT EXISTS imports(path TEXT PRIMARY KEY);
         """)
 
+        # Keep the v2.1 message rows and their delivery history.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            existing = {r[1] for r in self.db.execute("PRAGMA table_info(messages)")}
+            for column in ("batch_id", "producer_mode"):
+                if column not in existing:
+                    self.db.execute(f"ALTER TABLE messages ADD COLUMN {column} TEXT")
+            self.db.execute("CREATE INDEX IF NOT EXISTS idx_batch ON messages(batch_id)")
+
     def get(self, mid):
         return self.db.execute("SELECT * FROM messages WHERE message_id=?", (mid,)).fetchone()
 
@@ -59,16 +72,23 @@ class Store:
                     reason = "回复任务或发件人不匹配"
             elif parent:
                 reason = "未知 reply_to"
-            if m["to"] not in self.cfg.agents or m["from"] not in self.cfg.agents:
+            producer = m["from"] == PRODUCER
+            if producer:
+                hops = 0
+            if any(key != PRODUCER and key not in self.cfg.agents for key in (m["to"], m["from"])):
                 reason = "未注册成员"
             if hops > limit:
                 reason = "超过 max_hops"
-            status = DEAD if reason else "QUEUED"
+            status = DEAD if reason else (UI_SENT if m["to"] == PRODUCER else "QUEUED")
             self.db.execute("""INSERT INTO messages(message_id,conversation_id,reply_to,
                 from_agent,to_agent,msg_type,delivery_mode,hop_count,max_hops,file_path,
-                status,last_error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                status,last_error,created_at,batch_id,producer_mode,delivered_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (mid, m["conversation"], parent, m["from"], m["to"], m["type"],
-                 m["delivery"], hops, limit, str(path), status, reason, time.time()))
+                 m["delivery"], hops, limit, str(path), status, reason, time.time(),
+                 m.get("batch_id") if producer else None,
+                 m.get("producer_mode", "directive") if producer else None,
+                 time.time() if status == UI_SENT else None))
             self.event(mid, None, status, reason)
             if prev and not reason and prev["status"] in (SENT, MANUAL, "DELIVERING"):
                 self._change(prev, "REPLIED", mid)

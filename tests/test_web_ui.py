@@ -179,3 +179,94 @@ async def test_reply_settings_live(ui):
     assert yaml.safe_load(rt.cfg.config_path.read_bytes())["runtime"]["reply_hint_template"] == custom
     assert (await c.put("/api/settings", json={"reply_hint_template":" "})).status_code == 422
     assert rt.cfg.reply_hint_template == custom
+
+
+@pytest.mark.parametrize("mode", ["directive", "ask_reply"])
+async def test_producer_batch(ui, mode):
+    c, rt = ui
+    result = await c.post("/api/messages/send", json={"from":"Z", "to":["Z","A1","Z"],
+        "body":"消息测试", "conversation":"TASK-2", "producer_mode":mode})
+    ids = result.json()["ids"]
+    assert len(ids) == 2
+    async with asyncio.timeout(4):
+        while not all(rt.store.get(mid) for mid in ids):
+            await asyncio.sleep(.03)
+    for mid in ids:
+        row = rt.store.get(mid)
+        assert row["from_agent"] == "PRODUCER" and row["hop_count"] == 0 and not row["reply_to"]
+        payload = rt.engine.payload(row)
+        if mode == "ask_reply":
+            assert "to: PRODUCER" in payload and f"reply_to: {mid}" in payload and "write_file" in payload
+        else:
+            assert "无需单独回复制作人" in payload and "write_file" not in payload
+    bubbles = (await c.get("/api/messages?grouped=true&limit=1")).json()
+    assert len(bubbles) == 1 and {t["to_agent"] for t in bubbles[0]["targets"]} == {"A1","Z"}
+    assert (await c.get("/api/messages?grouped=true&limit=1&offset=1")).json() == []
+    assert (await c.post("/api/messages/send", json={"to":[], "conversation":"T", "body":"x"})).status_code == 422
+
+
+async def test_ui_delivery(ui):
+    from gemini_mesh.protocol import parse
+    c, rt = ui
+    m, _ = parse(raw("p").replace("from: Z", "from: PRODUCER\nhop_count: 50\nproducer_mode: ask_reply"), rt.cfg)
+    assert m["hop_count"] == 0
+    rt.store.enqueue_message(m, "producer.md")
+    rt.store.change("p", PENDING, SENT)
+    reply = raw("reply").replace("from: Z", "from: A1\nreply_to: p").replace("to: A1", "to: PRODUCER")
+    (rt.cfg.bus_dir / "outbox" / "reply.md").write_text(reply, "utf8")
+    async with asyncio.timeout(4):
+        while not rt.store.get("reply"):
+            await asyncio.sleep(.04)
+    assert rt.store.get("reply")["status"] == "DELIVERED_TO_UI"
+    assert rt.store.get("p")["status"] == "REPLIED"
+    assert not rt.adapter.deliveries and not rt.store.heads()
+    assert (await c.get("/api/overview")).json()["counts"]["sent"] == 2
+
+
+async def test_clear_only_dead(ui):
+    c, rt = ui
+    keep = (*PENDING, MANUAL, "DELIVERING", SENT)
+    for status in (*keep, DEAD):
+        add(rt, status)
+        rt.store.change(status, PENDING, status)
+    folder = rt.cfg.bus_dir / "deadletter"
+    for name in ("bad.md", "bad.error.txt", "unrelated.txt"):
+        (folder / name).write_text("example")
+    result = (await c.post("/api/deadletters/clear")).json()
+    assert result == {"files":2, "cleared":1}
+    assert (folder / "unrelated.txt").exists()
+    assert all(rt.store.get(status)["status"] == status for status in keep)
+    assert rt.store.get(DEAD)["status"] == "CLEARED"
+    assert (await c.get("/api/overview")).json()["counts"]["errors"] == 2
+    assert not (await c.get("/api/messages?status=DEAD_LETTER")).json()
+
+
+async def test_templates_and_url(ui):
+    c, rt = ui
+    assert (await c.delete("/api/agents/A1")).is_success
+    for i in range(1,4):
+        data = {"conversation_id":f"https://gemini.google.com/app/abc{i}?pli=1"}
+        res = await c.post("/api/agents", json=data)
+        assert res.json()["agent_id"] == f"A{i}"
+        assert rt.cfg.agents[f"A{i}"]["conversation_id"] == f"abc{i}"
+        assert rt.cfg.agents[f"A{i}"]["endpoint_id"] is None
+    roster = json.loads((rt.cfg.bus_dir/"roster.json").read_bytes())
+    assert [r["agent_id"] for r in roster] == ["Z","A1","A2","A3"]
+    assert (await c.post("/api/agents",json={"conversation_id":"https://bad.example/app/q"})).status_code == 422
+    page = Mock()
+    page.is_closed.return_value = False
+    rt.pool.collect = AsyncMock(return_value={"acct_2":[page]})
+    rt.pool.identify = Mock(return_value="someid")
+    data = {"template":"brain","conversation_id":"someid"}
+    brain = (await c.post("/api/agents",json=data)).json()
+    assert brain["agent_id"] == "Z2" and brain["endpoint_id"] == "acct_2"
+    assert brain["prompt_template"] == "brain_z.md"
+    assert (await c.post("/api/agents",json=dict(data,agent_id="PRODUCER"))).status_code == 409
+
+
+async def test_auto_account(ui):
+    c, rt = ui
+    e = (await c.post("/api/endpoints",json={"label":"账户 3"})).json()
+    assert e["endpoint_id"].startswith("acct_") and e["port"] > 9223
+    assert Path(e["profile_dir"]).name.startswith("mesh")
+    assert rt.cfg.endpoints[e["endpoint_id"]]["label"] == "账户 3"

@@ -36,6 +36,7 @@ def load(path="config/mesh.yaml"):
     require(r.inject_strategy in ("insert_text", "fill", "clipboard_paste"), "inject_strategy")
     r.endpoints, r.agents = cfg["cdp_endpoints"], cfg["agents"]
     require(r.endpoints and isinstance(r.agents, dict), "endpoints/agents")
+    require("PRODUCER" not in r.agents, "PRODUCER 为制作人保留")
     ports = set()
     for key, e in r.endpoints.items():
         require(e["host"] in ("localhost", "127.0.0.1"), key)

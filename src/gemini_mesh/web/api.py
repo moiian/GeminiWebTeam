@@ -14,14 +14,16 @@ from ..protocol import DEFAULT_REPLY_HINT
 from ..store import MANUAL, PENDING
 from .messages import GROUPS, routes
 from .runtime import Runtime
+from .onboarding import conversation_id, defaults, match_endpoint, next_account, profile
+from typing import Literal
 
 STATIC = Path(__file__).parent / "static"
 HOSTS = ("127.0.0.1", "localhost")
 
 
 class Endpoint(BaseModel):
-    endpoint_id: str = Field(pattern=r"^[\w-]{1,80}$")
-    port: int = Field(ge=1, le=65535)
+    endpoint_id: str = Field(default="", pattern=r"^[\w-]{1,80}$")
+    port: int | None = Field(default=None, ge=1, le=65535)
     profile_dir: str = ""
     label: str = ""
     host: str = "127.0.0.1"
@@ -29,8 +31,9 @@ class Endpoint(BaseModel):
 
 class Agent(BaseModel):
     agent_id: str = ""
-    name: str
-    role: str
+    name: str = ""
+    role: str = ""
+    template: Literal["brain", "advisor"] = "advisor"
     endpoint_id: str | None = None
     conversation_id: str
     prompt: str | None = None
@@ -43,10 +46,6 @@ class Settings(BaseModel):
 
 class Prompt(BaseModel):
     prompt: str
-
-
-def profile(key, e):
-    return e.get("profile_dir") or str(Path("D:/AI/ChromeProfiles") / key)
 
 
 def create_app(store, adapter=None, pool=None):
@@ -106,7 +105,7 @@ def create_app(store, adapter=None, pool=None):
                              resolved_endpoint=info.endpoint if info else None)
         return dict(paused=rt.engine.paused, failed=rt.failed, endpoints=endpoints, agents=agents,
                     conversations=[r[0] for r in db.execute(
-                        "SELECT DISTINCT conversation_id FROM messages ORDER BY conversation_id")],
+                        "SELECT conversation_id FROM messages WHERE status!='CLEARED' GROUP BY conversation_id ORDER BY max(rowid) DESC")],
                     counts=dict(online=online, pending=sum(counts.get(s, 0) for s in PENDING),
                                 sent=sum(counts.get(s, 0) for s in GROUPS["sent"]),
                                 errors=sum(counts.get(s, 0) for s in GROUPS["error"]) +
@@ -123,6 +122,14 @@ def create_app(store, adapter=None, pool=None):
 
     @app.post("/api/endpoints")
     async def endpoint(item: Endpoint):
+        if not item.endpoint_id or not item.port:
+            auto = next_account(cfg.endpoints)
+            if not item.endpoint_id:
+                if not item.label.strip():
+                    raise HTTPException(422, "请输入账号备注名称")
+                item.endpoint_id = auto["endpoint_id"]
+                item.profile_dir = item.profile_dir or auto["profile_dir"]
+            item.port = item.port or auto["port"]
         key = item.endpoint_id
         old = cfg.endpoints.get(key, {})
         if item.host not in HOSTS:
@@ -137,7 +144,7 @@ def create_app(store, adapter=None, pool=None):
             raise HTTPException(409, "每个端点必须使用独立目录")
         rt.save("cdp_endpoints", key, dict(old, host=item.host, port=item.port,
                 label=item.label or old.get("label", key), profile_dir=str(path)))
-        return {"ok": True}
+        return {"ok": True, "endpoint_id": key, "port": item.port, "profile_dir": str(path)}
 
     @app.post("/api/endpoints/{key}/launch")
     async def launch(key: str):
@@ -156,6 +163,10 @@ def create_app(store, adapter=None, pool=None):
     async def discover():
         sessions = await rt.pool.discover_sessions()
         await rt.presence()
+        for session in sessions:
+            session["bound"] = next((k for k, a in cfg.agents.items()
+                if a["conversation_id"] == session["conversation_id"] and
+                a.get("endpoint_id") in (None, session["endpoint_id"])), None)
         return {"sessions": sessions, "errors": rt.pool.errors}
 
     def member(key):
@@ -163,26 +174,39 @@ def create_app(store, adapter=None, pool=None):
             raise HTTPException(404, "角色不存在")
         return cfg.agents[key]
 
+    @app.get("/api/agents/defaults")
+    async def suggestions():
+        return {kind: defaults(cfg.agents, kind) for kind in ("advisor", "brain")}
+
     @app.post("/api/agents")
     async def add(agent: Agent):
-        if agent.agent_id in cfg.agents:
-            raise HTTPException(409, "角色 ID 已存在")
-        return save_agent(agent.agent_id, agent, {})
+        agent.conversation_id = conversation_id(agent.conversation_id)
+        if not agent.endpoint_id:
+            agent.endpoint_id = await match_endpoint(rt, agent.conversation_id)
+        value = defaults(cfg.agents, agent.template)
+        key = agent.agent_id or value.pop("agent_id")
+        value.pop("agent_id", None)
+        if key in cfg.agents or key == "PRODUCER":
+            raise HTTPException(409, "成员 ID 已存在或为制作人保留")
+        return save_agent(key, agent, value)
 
     @app.put("/api/agents/{key}")
     async def update(key: str, agent: Agent):
+        agent.conversation_id = conversation_id(agent.conversation_id)
+        if "endpoint_id" in agent.model_fields_set and not agent.endpoint_id:
+            agent.endpoint_id = await match_endpoint(rt, agent.conversation_id)
         return save_agent(key, agent, member(key))
 
     def save_agent(key, agent, old):
         value = dict(old, adapter="gemini_web")
-        value.update(agent.model_dump(exclude={"agent_id"}, exclude_unset=True))
+        value.update(agent.model_dump(exclude={"agent_id", "template"}, exclude_unset=True))
         rt.save("agents", key, value)
-        return {"agent_id": key}
+        return {"agent_id": key, **value}
 
     @app.delete("/api/agents/{key}")
     async def remove(key: str):
         member(key)
-        if db.execute("SELECT 1 FROM messages WHERE to_agent=? AND status NOT IN ('REPLIED','DELIVERED_TO_WEB','DEAD_LETTER') LIMIT 1",
+        if db.execute("SELECT 1 FROM messages WHERE to_agent=? AND status NOT IN ('REPLIED','DELIVERED_TO_WEB','DEAD_LETTER','CLEARED','DELIVERED_TO_UI') LIMIT 1",
                       (key,)).fetchone():
             raise HTTPException(409, "请先处理该角色未完成的消息")
         rt.save("agents", key, None)

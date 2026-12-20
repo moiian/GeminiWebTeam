@@ -17,6 +17,11 @@ def reply_hint(template, bus, message_id):
     return re.sub(r"{(outbox_dir|message_id)}", lambda m: values[m[1]], template)
 
 
+PRODUCER = "PRODUCER"
+DIRECTIVE = "这是制作人的最新指示，请纳入当前思考并继续按原任务协作流程推进（继续与搭档讨论或向产品大脑交付），无需单独回复制作人。"
+ASK_REPLY = ("制作人要求你直接回复此消息，请调用已挂载的本地文件工具（@Win-MCP / Win_MCP 的 write_file 工具）"
+             "将回复写入 {outbox_dir}，在 YAML 中填写 to: PRODUCER 与 reply_to: {message_id}。")
+
 TYPES = {"task_assign", "discussion", "review", "deliverable", "ack", "escalation"}
 
 
@@ -42,6 +47,13 @@ def parse(text, cfg):
         v = m.setdefault(k, default)
         if type(v) is not int or not 0 <= v < 2**31:
             raise ValueError(k)
+    if m["from"] == PRODUCER:
+        m["hop_count"] = 0
+        if m["to"] == PRODUCER or m.setdefault("producer_mode", "directive") not in ("directive", "ask_reply"):
+            raise ValueError("制作人模式或收件人无效")
+        if "batch_id" in m and (not isinstance(m["batch_id"], str) or
+                                not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", m["batch_id"])):
+            raise ValueError("batch_id 无效")
     paths = m.setdefault("attachments", [])
     if not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() and
                                              len(p.splitlines()) == 1 for p in paths):
@@ -57,6 +69,10 @@ def render(m, body, path, bus, reply_hint_template=DEFAULT_REPLY_HINT):
     lines = ["[GEMINI-MESH MESSAGE]"]
     for k in ("id", "from", "to", "conversation", "type", "reply_to", "delivery", "hop_count", "max_hops"):
         lines.append(f"{k}: {m.get(k) if m.get(k) is not None else ''}")
+    if m["from"] == PRODUCER:
+        mode = m.get("producer_mode", "directive")
+        lines.append(f"producer_mode: {mode}")
+        reply_hint_template = ASK_REPLY if mode == "ask_reply" else DIRECTIVE
     if ref or m["attachments"]:
         lines.append(f"archive_path: {path.resolve()}")
     lines.extend(f"attachment: {p}" for p in m["attachments"])
