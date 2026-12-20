@@ -45,6 +45,7 @@ def load(path="config/mesh.yaml"):
         ports.add(port)
     bound = []
     for key, a in r.agents.items():
+        require(type(a.get("allow_append_to_draft", False)) is bool, "allow_append_to_draft")
         ep, cid = a.get("endpoint_id"), a["conversation_id"]
         require(isinstance(key, str) and key.strip() and a["adapter"] == "gemini_web", key)
         require(ep is None or ep in r.endpoints, key)

@@ -36,6 +36,7 @@ class Agent(BaseModel):
     template: Literal["brain", "advisor"] = "advisor"
     endpoint_id: str | None = None
     conversation_id: str
+    allow_append_to_draft: bool = False
     prompt: str | None = None
     prompt_template: str | None = None
 
@@ -229,6 +230,19 @@ def create_app(store, adapter=None, pool=None):
                 rt.state(key, state)
         await asyncio.gather(*(check(k) for k in ([agent_id] if agent_id else cfg.agents)))
         return await overview()
+
+    @app.post("/api/agents/{key}/clear-draft")
+    async def clear_draft(key: str):
+        with rt.reserve(key):
+            try:
+                result = await rt.adapter.clear_draft(key)
+            except Exception as exc:
+                rt.state(key, "ERROR")
+                raise HTTPException(409, "清空未确认，请刷新状态") from exc
+            rt.state(key, result.status.name)
+            if not result.ok:
+                raise HTTPException(409, f"未能清空，当前状态 {result.status.name}")
+            return {"ok": True, "status": result.status.name}
 
     @app.get("/api/agents/{key}/prompt")
     async def get_prompt(key: str):

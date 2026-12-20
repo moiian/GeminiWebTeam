@@ -9,7 +9,7 @@ except ImportError:
 
 import yaml
 
-DEFAULT_REPLY_HINT = "如需回复，请直接调用已挂载的本地文件工具（@Win-MCP / Win_MCP 的 write_file 工具）将完整消息写入 {outbox_dir}，并在 YAML 中填写 reply_to: {message_id}。请直接调用工具，不要未经尝试就声称未挂载 Win_MCP。"
+DEFAULT_REPLY_HINT = "如需回复，请直接调用已挂载的本地文件工具（Win-MCP / Win_MCP 的 write_file 工具）将完整消息写入 {outbox_dir}，并在 YAML 中填写 reply_to: {message_id}。请直接调用工具，不要未经尝试就声称未挂载 Win_MCP。"
 
 
 def reply_hint(template, bus, message_id):
@@ -19,7 +19,7 @@ def reply_hint(template, bus, message_id):
 
 PRODUCER = "PRODUCER"
 DIRECTIVE = "这是制作人的最新指示，请纳入当前思考并继续按原任务协作流程推进（继续与搭档讨论或向产品大脑交付），无需单独回复制作人。"
-ASK_REPLY = ("制作人要求你直接回复此消息，请调用已挂载的本地文件工具（@Win-MCP / Win_MCP 的 write_file 工具）"
+ASK_REPLY = ("制作人要求你直接回复此消息，请调用已挂载的本地文件工具（Win-MCP / Win_MCP 的 write_file 工具）"
              "将回复写入 {outbox_dir}，在 YAML 中填写 to: PRODUCER 与 reply_to: {message_id}。")
 
 TYPES = {"task_assign", "discussion", "review", "deliverable", "ack", "escalation"}

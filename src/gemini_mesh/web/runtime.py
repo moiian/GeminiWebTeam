@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 import json
 import logging
@@ -194,6 +194,19 @@ class Runtime:
                       outbox_dir=str(self.cfg.bus_dir / "outbox"),
                       roster_path=str(self.cfg.bus_dir / "roster.json"), peers_summary=peers)
         return re.sub(r"{{(\w+)}}", lambda m: fields.get(m[1], m[0]), self.template(key))
+
+    @contextmanager
+    def reserve(self, key):
+        if key not in self.cfg.agents:
+            raise HTTPException(404, "目标成员不存在")
+        if key in self.engine.active or key in self.engine.reserved:
+            raise HTTPException(409, "该成员正在投递，请稍后操作")
+        self.engine.reserved.add(key)
+        try:
+            yield
+        finally:
+            self.engine.reserved.discard(key)
+            self.wake.set()
 
     async def send_prompt(self, key):
         if key in self.engine.active or key in self.engine.reserved:

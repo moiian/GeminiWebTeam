@@ -171,7 +171,7 @@ async def test_reply_settings_live(ui):
     settings = (await c.get("/api/settings")).json()
     assert settings["reply_hint_template"] == DEFAULT_REPLY_HINT
     text = rt.engine.payload(row)
-    assert "@Win-MCP / Win_MCP 的 write_file 工具" in text
+    assert "Win-MCP / Win_MCP 的 write_file 工具" in text
     assert "reply_to: sample" in text and settings["outbox_dir"] in text
     custom = "写入 {outbox_dir}\nreply_to: {message_id}"
     assert (await c.put("/api/settings", json={"reply_hint_template":custom})).is_success
@@ -270,3 +270,51 @@ async def test_auto_account(ui):
     assert e["endpoint_id"].startswith("acct_") and e["port"] > 9223
     assert Path(e["profile_dir"]).name.startswith("mesh")
     assert rt.cfg.endpoints[e["endpoint_id"]]["label"] == "账户 3"
+
+
+async def test_draft_options_and_clear(ui):
+    c, rt = ui
+    agent = rt.cfg.agents["A1"]
+    result = await c.put("/api/agents/A1",json=dict(agent,allow_append_to_draft=True))
+    assert result.is_success
+    assert yaml.safe_load(rt.cfg.config_path.read_bytes())["agents"]["A1"]["allow_append_to_draft"]
+    rt.adapter.clear_draft = AsyncMock(return_value=DeliveryResult(True, R.READY))
+    with rt.reserve("A1"):
+        assert (await c.post("/api/agents/A1/clear-draft")).status_code == 409
+    assert (await c.post("/api/agents/A1/clear-draft")).json()["status"] == "READY"
+    rt.adapter.clear_draft.assert_awaited_once_with("A1")
+
+
+@pytest.mark.parametrize("mode", ["clear_and_resend","append_and_send","submit_existing"])
+async def test_force_send_once(ui, mode):
+    c, rt = ui
+    add(rt)
+    rt.store.change("sample", PENDING, "DEFERRED_BUSY", "busy_input_not_empty")
+    rt.adapter.force_send = AsyncMock(return_value=DeliveryResult(True, R.READY))
+    path = "/api/messages/sample/force-send"
+    result = await c.post(path,json={"mode":mode})
+    assert result.json()["status"] == SENT
+    assert rt.store.get("sample")["delivered_at"]
+    assert (await c.post(path,json={"mode":mode})).status_code == 409
+    rt.adapter.force_send.assert_awaited_once()
+    assert ("id: sample" in rt.adapter.force_send.await_args.args[1]) == (mode!="submit_existing")
+
+
+async def test_failed_manual_send_keeps_review(ui):
+    c, rt = ui
+    add(rt)
+    path = "/api/messages/sample/force-send"
+    rt.adapter.force_send = AsyncMock(return_value=DeliveryResult(False, R.BUSY_MCP_PENDING))
+    assert (await c.post(path,json={"mode":"clear_and_resend"})).status_code == 409
+    rt.adapter.force_send.assert_not_awaited()
+    rt.store.change("sample", PENDING, MANUAL)
+    assert (await c.post(path,json={"mode":"clear_and_resend"})).status_code == 409
+    assert rt.store.get("sample")["status"] == MANUAL
+    assert not rt.engine.reserved
+
+
+async def test_mark_draft_blocked(ui):
+    c, rt = ui
+    add(rt)
+    rt.store.change("sample", PENDING, "DEFERRED_BUSY", "busy_input_not_empty")
+    assert (await c.post("/api/messages/sample/mark-delivered")).json()["status"] == SENT

@@ -1,4 +1,6 @@
+import asyncio
 import os
+from typing import Literal
 from pathlib import Path
 import uuid
 
@@ -6,11 +8,20 @@ import yaml
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from ..adapters.gemini_web import Unconfirmed
 from ..protocol import PRODUCER, parse
 from ..store import UI_SENT, DEAD, MANUAL, PENDING, SENT
 
 GROUPS = {"pending": (*PENDING, "DELIVERING"), "sent": (SENT, UI_SENT, "REPLIED"),
           "error": (MANUAL, DEAD, "FAILED_RETRYABLE"), "queue": (*PENDING, MANUAL, DEAD)}
+
+
+class ForceRequest(BaseModel):
+    mode: Literal["clear_and_resend", "append_and_send", "submit_existing"]
+
+
+def draft_blocked(row):
+    return row["status"] == "DEFERRED_BUSY" and (row["last_error"] or "").lower() == "busy_input_not_empty"
 
 
 class Letter(BaseModel):
@@ -129,6 +140,34 @@ def routes(rt):
     async def detail(mid: str):
         return archive(find(mid), True)
 
+    @router.post("/messages/{mid}/force-send")
+    async def force_send(mid: str, request: ForceRequest):
+        row = find(mid)
+        agent = row["to_agent"]
+        if row["status"] != MANUAL and not draft_blocked(row):
+            raise HTTPException(409, "仅可处置需人工核对或被草稿阻塞的消息")
+        with rt.reserve(agent):
+            if not store.change(mid, (row["status"],), "DELIVERING", request.mode):
+                raise HTTPException(409, "消息状态已经变化")
+            rt.state(agent, "DELIVERING")
+            try:
+                text = "" if request.mode == "submit_existing" else rt.engine.payload(row)
+                result = await rt.adapter.force_send(agent, text, request.mode)
+            except (Exception, asyncio.CancelledError) as exc:
+                detail = str(exc) if isinstance(exc, Unconfirmed) else "人工操作未确认，请核对草稿"
+                store.change(mid, ("DELIVERING",), MANUAL, detail)
+                rt.state(agent, "ERROR")
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                raise HTTPException(409, detail) from exc
+            rt.state(agent, "ONLINE" if result.ok else result.status.name)
+            if not result.ok:
+                detail = result.detail or f"当前状态 {result.status.name}，未发送"
+                store.change(mid, ("DELIVERING",), MANUAL, detail)
+                raise HTTPException(409, detail)
+            store.change(mid, ("DELIVERING",), SENT, request.mode)
+            return {"status": find(mid)["status"]}
+
     @router.post("/messages/{mid}/requeue")
     async def requeue(mid: str):
         return handle(mid, "QUEUED")
@@ -143,7 +182,10 @@ def routes(rt):
                 row["last_error"] in ("未知 reply_to", "回复任务或发件人不匹配") or
                 row["to_agent"] not in cfg.agents or (row["from_agent"] != "PRODUCER" and row["from_agent"] not in cfg.agents)):
             raise HTTPException(409, "请修正消息并使用新 ID")
-        if not store.change(mid, (MANUAL, DEAD), target, "控制台人工操作"):
+        allowed = (MANUAL, DEAD)
+        if target == SENT and draft_blocked(row):
+            allowed += ("DEFERRED_BUSY",)
+        if not store.change(mid, allowed, target, "控制台人工操作"):
             raise HTTPException(409, "状态已经变化，请刷新")
         rt.wake.set()
         return {"status": target}

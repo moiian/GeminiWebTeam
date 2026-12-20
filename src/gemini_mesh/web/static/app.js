@@ -6,7 +6,7 @@ const states = {
   DELIVERED_TO_UI:["已送达控制台","green"],READY:["在线空闲","green"],ONLINE:["在线","green"],UNKNOWN:["待检测",""],
   DELIVERING:["投递中","blue"],SESSION_OFFLINE:["窗口未开","red"],INSTANCE_OFFLINE:["已离线","red"],
   AUTH_REQUIRED:["需要登录","red"],SESSION_UNRESPONSIVE:["页面无响应","red"],ERROR:["检测异常","red"],
-  BUSY_GENERATING:["生成中","amber"],BUSY_INPUT_NOT_EMPTY:["有草稿","amber"],BUSY_MCP_PENDING:["等待工具授权","amber"],
+  BUSY_GENERATING:["生成中","amber"],BUSY_INPUT_NOT_EMPTY:["输入框有草稿","amber"],BUSY_MCP_PENDING:["等待工具授权","amber"],
   QUEUED:["排队中","blue"],DEFERRED_BUSY:["忙碌排队","amber"],DEFERRED_OFFLINE:["离线等待","amber"],
   FAILED_RETRYABLE:["等待重试","red"],DEAD_LETTER:["死信","red"],NEEDS_MANUAL_REVIEW:["需人工核对","purple"],
   REPLIED:["已回复","green"],DELIVERED_TO_WEB:["已送达","green"]
@@ -55,12 +55,22 @@ function renderInfo(){
     const ep=a.endpoint_id||a.resolved_endpoint, port=endpoints[ep]?.port;
     return '<div class="row"><div class="line"><span class="avatar">'+esc(k.slice(0,3))+'</span><div class="member"><h3>'+esc(nameOf(k))+'</h3><span class="role">'+esc(a.badge||a.role)+'</span></div>'+badge(a.status,"light")+
       '</div><div class="meta">'+esc(endpoints[ep]?.label||ep||"自动匹配")+(port?" : "+port:"")+'　·　'+esc(a.conversation_id.startsWith("REPLACE_WITH")?"待绑定":a.conversation_id)+'</div><div class="line actions">'+
-      btn("prompt",k,"发送身份词","primary")+btn("edit",k,"编辑角色 / 绑定会话")+'</div></div>';
+      btn("prompt",k,"发送身份词","primary")+btn("edit",k,"编辑角色 / 绑定会话")+
+      (["BUSY_INPUT_NOT_EMPTY","NEEDS_MANUAL_REVIEW"].includes(a.status)?btn("clearDraft",k,"清空草稿","danger"):"")+'</div></div>';
   }).join("")||'<div class="empty">添加成员后即可绑定会话</div>';
   $("task").innerHTML=options([["","全部任务"],...info.conversations.map(c=>[c,c])],$("task").value);
   $("who").innerHTML=options([["","全部角色"],["PRODUCER","制作人"],...members()],$("who").value);
 }
 let batches=new Map();
+function recovery(m){
+  const id=m.message_id;
+  const draft=m.status==="DEFERRED_BUSY"&&m.last_error?.toLowerCase()==="busy_input_not_empty";
+  if(m.status==="DEAD_LETTER")return '<div class="actions line">'+btn("mark-delivered",id,"标记已投递")+btn("requeue",id,"重新排队")+'</div>';
+  if(m.status!=="NEEDS_MANUAL_REVIEW"&&!draft)return "";
+  return '<div class="actions line recovery">'+btn("submit_existing",id,"直接发送当前草稿","primary")+
+    btn("clear_and_resend",id,"清空并重发","danger")+btn("append_and_send",id,"无视草稿强发")+
+    btn("mark-delivered",id,"标记已投递")+(draft?"":btn("requeue",id,"重新排队"))+'</div>';
+}
 function card(m){
   const id=m.message_id, mine=m.from_agent==="PRODUCER", sender=info.agents[m.from_agent];
   const recipients=m.targets||[m];
@@ -68,7 +78,6 @@ function card(m){
   const statusList=recipients.map(t=>'<span class="mention">@'+esc(nameOf(t.to_agent))+'</span>'+(mine?badge(t.status):"")).join("");
   const avatar=mine?"我":m.from_agent.slice(0,3);
   const role=mine?(m.producer_mode==="ask_reply"?"要求回复":"指示"):(sender?.badge||sender?.role||"成员");
-  const manual=queue&&["DEAD_LETTER","NEEDS_MANUAL_REVIEW"].includes(m.status);
   return '<article class="'+(mine?"mine":"other")+'" data-mid="'+esc(id)+'"><span class="face">'+esc(avatar)+'</span><div class="msg">'+
     '<div class="line by"><b>'+esc(nameOf(m.from_agent))+'</b><span class="role" title="'+esc(role)+'">'+esc(role)+'</span></div>'+
     '<div class="line recipients">'+statusList+'</div><div class="balloon">'+
@@ -76,7 +85,7 @@ function card(m){
     '<div class="contents"><div class="preview">'+esc(m.preview)+'</div></div>'+
     '<div class="line foot"><button type="button" class="text expand">'+(m.truncated?"展开全文":"查看详情")+'</button><div class="grow"></div>'+(mine?"":badge(m.status))+'</div>'+
     (queue&&m.last_error?'<div class="danger">'+esc(m.last_error)+'</div>':"")+
-    (manual?'<div class="actions line">'+btn("mark-delivered",id,"标记已投递")+btn("requeue",id,"重新排队")+'</div>':"")+'</div></div></article>';
+    (queue?recovery(m):"")+'</div></div></article>';
 }
 async function expand(el){
   const id=el.dataset.mid;
@@ -87,7 +96,7 @@ async function expand(el){
   el.querySelector(".expand").textContent="收起";
   el.querySelector(".contents").innerHTML='<div class="full">'+esc(m.body)+'</div>'+
     (m.attachments||[]).map(p=>'<div class="meta">附件　'+esc(p)+'</div>').join("")+
-    records.map(r=>'<div class="meta">@'+esc(nameOf(r.to_agent))+' · ID　'+esc(r.message_id)+'<br>回复　'+esc(r.reply_to||"无")+'</div><div class="timeline">'+r.events.map(e=>time(e.created_at)+"　"+esc(states[e.to_status]?.[0]||e.to_status)+"　"+esc(e.detail)).join("<br>")+'</div>').join("");
+    records.map(r=>'<div class="meta">@'+esc(nameOf(r.to_agent))+' · ID　'+esc(r.message_id)+'<br>回复　'+esc(r.reply_to||"无")+'</div>'+(queue?"":recovery(r))+'<div class="timeline">'+r.events.map(e=>time(e.created_at)+"　"+esc(states[e.to_status]?.[0]||e.to_status)+"　"+esc(e.detail)).join("<br>")+'</div>').join("");
 }
 async function load(board=true){
   const token=++revision;
@@ -148,10 +157,14 @@ async function edit(k=""){
     (k?"":select("角色模板","template",[["advisor","研究顾问"],["brain","产品大脑"]],"advisor"))+
     '<small id="exampleMember"></small><details '+(k?"open":"")+'><summary>自定义 ID / 名称 / 定位</summary>'+
     input("成员 ID","agent_id",k||preset.agent_id,k?"readonly":"")+input("名称","name",preset.name)+input("定位","role",preset.role)+'</details>'+
+    '<label class="draft-option"><input type="checkbox" name="allow_append_to_draft" '+(a.allow_append_to_draft?"checked":"")+'>自动投递时保留草稿并追加发送</label>'+
+    '<small>开启后，已有文字和工具前缀会随新消息一起发送。默认关闭。</small>'+
+    (k?btn("clearDraft",k,"清空草稿","danger"):"")+
     '<details><summary>专属身份词</summary><label>清空恢复默认模板<textarea name="prompt" placeholder="使用角色模板">'+esc(prompt)+'</textarea></label><small>{{agent_id}} · {{agent_name}} · {{agent_role}} · {{outbox_dir}} · {{roster_path}} · {{peers_summary}}</small></details>'+
     (k?btn("delete",k,"删除成员","danger"):""),async data=>{
       const picked=choices[data.pick];
       data.endpoint_id=picked?.endpoint_id||(data.conversation_id===a.conversation_id?a.endpoint_id:null)||null;
+      data.allow_append_to_draft=data.allow_append_to_draft==="on";
       if(data.prompt===prompt)delete data.prompt;
       if(!k)for(const field of ["agent_id","name","role"])if(data[field]===defs[data.template][field])delete data[field];
       delete data.pick;
@@ -228,9 +241,25 @@ async function prompts(k){
 const actions={
   launch:async k=>{await post("endpoints/"+enc(k)+"/launch");toast("已发出启动请求，请手动打开目标对话");setTimeout(()=>run(scan),2000)},
   endpoint,edit,prompt:prompts,
+  clearDraft:async k=>{
+    if(!confirm("确认清空 "+nameOf(k)+" 输入框中的草稿？这不会点击发送。"))return;
+    await post("agents/"+enc(k)+"/clear-draft");toast("草稿已清空");await load();
+  },
   delete:async k=>{if(confirm("确定删除角色 "+k+"？")){await api("agents/"+enc(k),"DELETE");$("dialog").close();await load()}},
   mention:k=>{if(selected.has(k))selected.delete(k);else selected.add(k);renderComposer()},
   brain:i=>quickJoin(i,"brain"),advisor:i=>quickJoin(i,"advisor")
+};
+const forceLabels={
+  submit_existing:"直接提交当前输入框的全部内容，不再写入消息。确认草稿对应这条消息？",
+  clear_and_resend:"删除输入框中的草稿，重新写入并发送这条消息。确认继续？",
+  append_and_send:"保留现有文字或工具，在末尾换行追加这条消息并一起发送。确认继续？"
+};
+for(const [mode,label] of Object.entries(forceLabels))actions[mode]=async id=>{
+  if(!confirm(id+"\n"+label))return;
+  try{
+    await post("messages/"+enc(id)+"/force-send",{mode});
+    toast("已确认提交");
+  }finally{await load()}
 };
 for(const key of ["requeue","mark-delivered"])actions[key]=async id=>{
   if(!confirm(key==="requeue"?"已确认没有提交且草稿已处理？重新排队将再次投递。":"确认该消息已在网页提交？"))return;
