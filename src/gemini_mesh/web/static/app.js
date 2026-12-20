@@ -62,14 +62,32 @@ function renderInfo(){
   $("who").innerHTML=options([["","全部角色"],["PRODUCER","制作人"],...members()],$("who").value);
 }
 let batches=new Map();
-function recovery(m){
-  const id=m.message_id;
-  const draft=m.status==="DEFERRED_BUSY"&&m.last_error?.toLowerCase()==="busy_input_not_empty";
-  if(m.status==="DEAD_LETTER")return '<div class="actions line">'+btn("mark-delivered",id,"标记已投递")+btn("requeue",id,"重新排队")+'</div>';
-  if(m.status!=="NEEDS_MANUAL_REVIEW"&&!draft)return "";
-  return '<div class="actions line recovery">'+btn("submit_existing",id,"直接发送当前草稿","primary")+
+let retryId="";
+function recovery(m, inQueue=false){
+  if(!m.can_recover)return "";
+  const id=m.message_id, review=m.status==="NEEDS_MANUAL_REVIEW";
+  return '<div class="actions line recovery">'+
+    (review?btn("submit_existing",id,"直接发送草稿","primary"):"")+
     btn("clear_and_resend",id,"清空并重发","danger")+btn("append_and_send",id,"无视草稿强发")+
-    btn("mark-delivered",id,"标记已投递")+(draft?"":btn("requeue",id,"重新排队"))+'</div>';
+    btn("mark-delivered",id,"标记已送达")+
+    (inQueue&&(review||m.status==="DEAD_LETTER")?btn("requeue",id,"重新排队"):"")+'</div>';
+}
+function retryRail(recipients){
+  if(queue)return "";
+  const errors=recipients.filter(t=>t.can_recover);
+  if(!errors.length)return "";
+  return '<div class="retry-rail">'+errors.map(t=>{
+    const name=nameOf(t.to_agent), reason=t.last_error||states[t.status]?.[0]||t.status;
+    return '<button type="button" class="retry-trigger" data-action="retry" data-id="'+esc(t.message_id)+
+      '" aria-expanded="'+(retryId===t.message_id)+'" title="'+esc(reason)+'" aria-label="'+esc(name+" · "+reason)+'">'+
+      '<span class="bang">!</span>'+(recipients.length>1?'<span class="failed-name">'+esc(name)+'</span>':"")+'</button>';
+  }).join("")+'</div>';
+}
+function retryPanel(recipients){
+  const t=recipients.find(t=>t.can_recover&&t.message_id===retryId);
+  if(!t||queue)return "";
+  return '<div class="retry-panel"><strong>@'+esc(nameOf(t.to_agent))+'</strong> · '+
+    esc(t.last_error||states[t.status]?.[0]||t.status)+recovery(t)+'</div>';
 }
 function card(m){
   const id=m.message_id, mine=m.from_agent==="PRODUCER", sender=info.agents[m.from_agent];
@@ -80,12 +98,12 @@ function card(m){
   const role=mine?(m.producer_mode==="ask_reply"?"要求回复":"指示"):(sender?.badge||sender?.role||"成员");
   return '<article class="'+(mine?"mine":"other")+'" data-mid="'+esc(id)+'"><span class="face">'+esc(avatar)+'</span><div class="msg">'+
     '<div class="line by"><b>'+esc(nameOf(m.from_agent))+'</b><span class="role" title="'+esc(role)+'">'+esc(role)+'</span></div>'+
-    '<div class="line recipients">'+statusList+'</div><div class="balloon">'+
+    '<div class="line recipients">'+statusList+'</div><div class="bubble-row"><div class="balloon">'+
     '<div class="line meta"><span>'+esc(m.conversation_id)+'</span>· '+esc(types[m.msg_type])+' · '+time(m.created_at)+(m.delivery_mode==="reference"?" · 引用":"")+'</div>'+
     '<div class="contents"><div class="preview">'+esc(m.preview)+'</div></div>'+
     '<div class="line foot"><button type="button" class="text expand">'+(m.truncated?"展开全文":"查看详情")+'</button><div class="grow"></div>'+(mine?"":badge(m.status))+'</div>'+
     (queue&&m.last_error?'<div class="danger">'+esc(m.last_error)+'</div>':"")+
-    (queue?recovery(m):"")+'</div></div></article>';
+    (queue?recovery(m,true):"")+'</div>'+retryRail(recipients)+'</div>'+retryPanel(recipients)+'</div></article>';
 }
 async function expand(el){
   const id=el.dataset.mid;
@@ -96,7 +114,7 @@ async function expand(el){
   el.querySelector(".expand").textContent="收起";
   el.querySelector(".contents").innerHTML='<div class="full">'+esc(m.body)+'</div>'+
     (m.attachments||[]).map(p=>'<div class="meta">附件　'+esc(p)+'</div>').join("")+
-    records.map(r=>'<div class="meta">@'+esc(nameOf(r.to_agent))+' · ID　'+esc(r.message_id)+'<br>回复　'+esc(r.reply_to||"无")+'</div>'+(queue?"":recovery(r))+'<div class="timeline">'+r.events.map(e=>time(e.created_at)+"　"+esc(states[e.to_status]?.[0]||e.to_status)+"　"+esc(e.detail)).join("<br>")+'</div>').join("");
+    records.map(r=>'<div class="meta">@'+esc(nameOf(r.to_agent))+' · ID　'+esc(r.message_id)+'<br>回复　'+esc(r.reply_to||"无")+'</div>'+'<div class="timeline">'+r.events.map(e=>time(e.created_at)+"　"+esc(states[e.to_status]?.[0]||e.to_status)+"　"+esc(e.detail)).join("<br>")+'</div>').join("");
 }
 async function load(board=true){
   const token=++revision;
@@ -113,6 +131,7 @@ async function load(board=true){
   $("next").disabled=!offset;$("prev").disabled=rows.length<limit;
   $("page").textContent="第 "+(offset/limit+1)+" 页";
   $("page").parentElement.hidden=!offset&&rows.length<limit;
+  if(retryId&&!rows.some(m=>(m.targets||[m]).some(t=>t.can_recover&&t.message_id===retryId)))retryId="";
   if(openId)for(const el of document.querySelectorAll("article"))if(el.dataset.mid===openId)await expand(el);
   stream.scrollTop=!queue&&stick&&!openId?stream.scrollHeight:top;checkScroll();
 }
@@ -191,32 +210,28 @@ async function quickJoin(i,template){
   $("dialog").close();toast("已添加 "+a.name+" ("+a.agent_id+")");await load();
 }
 const selected=new Set();
-let sending=false, follow=true, topicEdited=false;
+let sending=false, follow=true;
 function updateSend(){
-  $("send").disabled=sending||!selected.size||!$("draft").value.trim()||!$("topic").value.trim();
+  $("send").disabled=sending||!selected.size||!$("draft").value.trim();
 }
 function renderComposer(){
   for(const id of selected)if(!Object.hasOwn(info.agents,id))selected.delete(id);
   $("chips").innerHTML=members().map(([k,name])=>btn("mention",k,"@"+esc(name),selected.has(k)?"chosen":"")).join("")||"<small>添加成员后即可发送</small>";
-  $("topics").innerHTML=options(info.conversations.map(v=>[v,v]),"");
-  if(!topicEdited)$("topic").value=$("task").value||info.conversations[0]||"TASK-001";
   updateSend();
 }
 $("draft").oninput=updateSend;
-$("topic").oninput=()=>{topicEdited=true;updateSend()};
 $("draft").onkeydown=e=>{
   if(e.ctrlKey&&e.key==="Enter"&&!e.isComposing){e.preventDefault();if(!$("send").disabled)$("composer").requestSubmit()}
 };
 $("composer").onsubmit=async e=>{
   e.preventDefault();if($("send").disabled)return;
   sending=true;updateSend();
-  const body=$("draft").value,conversation=$("topic").value.trim();
+  const body=$("draft").value,conversation=$("task").value||undefined;
   try{
-    await post("messages/send",{to:[...selected],body,conversation,producer_mode:$("ask").checked?"ask_reply":"directive"});
+    await post("messages/send",{to:[...selected],body,conversation,producer_mode:$("noReport").checked?"directive":"ask_reply"});
     if($("draft").value===body)$("draft").value="";
-    $("ask").checked=false;offset=0;follow=true;
-    $("task").value="";$("status").value="";$("who").value="";
-    topicEdited=true;
+    $("noReport").checked=true;offset=0;follow=true;
+    $("status").value="";$("who").value="";
     toast("已写入发件箱");await load();
   }catch(err){toast(err.message)}
   finally{sending=false;updateSend()}
@@ -229,7 +244,7 @@ function checkScroll(){
 $("stream").onscroll=checkScroll;
 $("bottom").onclick=()=>{offset=0;follow=true;openId="";run(()=>load())};
 async function tab(q){
-  queue=q;offset=0;openId="";follow=true;$("clear").hidden=!q;$("composer").hidden=q;$("stream").scrollTop=0;
+  queue=q;offset=0;openId="";retryId="";follow=true;$("clear").hidden=!q;$("composer").hidden=q;$("stream").scrollTop=0;
   $("feed").classList.toggle("selected",!q);$("queue").classList.toggle("selected",q);
   $("status").hidden=q;
   await load();
@@ -241,6 +256,19 @@ async function prompts(k){
 const actions={
   launch:async k=>{await post("endpoints/"+enc(k)+"/launch");toast("已发出启动请求，请手动打开目标对话");setTimeout(()=>run(scan),2000)},
   endpoint,edit,prompt:prompts,
+  retry:id=>{
+    retryId=retryId===id?"":id;
+    document.querySelectorAll(".retry-panel").forEach(p=>p.remove());
+    for(const b of document.querySelectorAll(".retry-trigger")){
+      const active=b.dataset.id===retryId;
+      b.setAttribute("aria-expanded",String(active));
+      if(active){
+        const el=b.closest("article");
+        el.querySelector(".msg").insertAdjacentHTML("beforeend",retryPanel(batches.get(el.dataset.mid)));
+        el.querySelector(".retry-panel").scrollIntoView({block:"nearest"});
+      }
+    }
+  },
   clearDraft:async k=>{
     if(!confirm("确认清空 "+nameOf(k)+" 输入框中的草稿？这不会点击发送。"))return;
     await post("agents/"+enc(k)+"/clear-draft");toast("草稿已清空");await load();
@@ -255,19 +283,20 @@ const forceLabels={
   append_and_send:"保留现有文字或工具，在末尾换行追加这条消息并一起发送。确认继续？"
 };
 for(const [mode,label] of Object.entries(forceLabels))actions[mode]=async id=>{
-  if(!confirm(id+"\n"+label))return;
+  if((queue||retryId!==id)&&!confirm(id+"\n"+label))return;
   try{
     await post("messages/"+enc(id)+"/force-send",{mode});
     toast("已确认提交");
   }finally{await load()}
 };
 for(const key of ["requeue","mark-delivered"])actions[key]=async id=>{
-  if(!confirm(key==="requeue"?"已确认没有提交且草稿已处理？重新排队将再次投递。":"确认该消息已在网页提交？"))return;
+  if((queue||retryId!==id)&&!confirm(key==="requeue"?"已确认没有提交且草稿已处理？重新排队将再次投递。":"确认该消息已在网页提交？"))return;
   await post("messages/"+enc(id)+"/"+key);await load();
 };
 document.addEventListener("click",e=>{
   const b=e.target.closest("[data-action]");
   if(b){const fn=actions[b.dataset.action];if(fn)run(()=>fn(b.dataset.id),b);return}
+  if(e.target.closest(".retry-panel,.retry-rail"))return;
   const el=e.target.closest("article");
   if(!el||window.getSelection().toString())return;
   follow=false;openId=openId===el.dataset.mid?"":el.dataset.mid;
@@ -296,7 +325,7 @@ click("clear",async()=>{
 click("feed",()=>tab(false));click("queue",()=>tab(true));
 click("prev",()=>{offset+=limit;follow=true;return load()});
 click("next",()=>{offset=Math.max(0,offset-limit);follow=true;return load()});
-for(const id of ["who","task","status"])$(id).onchange=()=>{if(id==="task")topicEdited=false;run(()=>tab(queue))};
+for(const id of ["who","task","status"])$(id).onchange=()=>{run(()=>tab(queue))};
 const events=new EventSource("/api/events");
 events.onopen=()=>{connected=true;run(()=>load())};
 events.onerror=()=>{connected=false;$("sync").textContent="连接中断，正在重连…"};

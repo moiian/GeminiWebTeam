@@ -318,3 +318,72 @@ async def test_mark_draft_blocked(ui):
     add(rt)
     rt.store.change("sample", PENDING, "DEFERRED_BUSY", "busy_input_not_empty")
     assert (await c.post("/api/messages/sample/mark-delivered")).json()["status"] == SENT
+
+
+async def test_automatic_conversation(ui):
+    from gemini_mesh.protocol import parse
+
+    c, rt = ui
+
+    async def send(targets, expected, **opts):
+        result = await c.post("/api/messages/send", json={"to": targets, "body": "指示", **opts})
+        assert result.is_success and result.json()["conversation"] == expected
+        for mid in result.json()["ids"]:
+            path = rt.cfg.bus_dir / "outbox" / f"{mid}.md"
+            m, _ = parse(path.read_text("utf8"), rt.cfg)
+            assert m["conversation"] == expected and m["producer_mode"] == "directive"
+            path.unlink()
+
+    await send("A1", "GENERAL")
+    rt.store.enqueue_message(message("m1", conversation="FIRST", to="Z"), "one.md")
+    await send("A1", "FIRST", conversation=None)
+    rt.store.enqueue_message(message("m2", conversation="RECEIVED", to="A1"), "two.md")
+    rt.store.enqueue_message(message("m3", conversation="SENT", to="PRODUCER",
+                                     **{"from":"A1"}), "three.md")
+    rt.store.enqueue_message(message("m4", conversation="LATEST", to="PRODUCER"), "four.md")
+    await send(["A1", "Z"], "SENT", conversation="")
+    await send(["Z", "A1"], "LATEST", conversation="  ")
+    await send(["Z", "A1"], "FILTER", conversation="FILTER")
+    rt.store.enqueue_message(message("m5", conversation="INBOUND", to="A1",
+                                     **{"from":"PRODUCER"}), "five.md")
+    await send("A1", "INBOUND")
+
+
+async def test_group_recovery_per_recipient(ui):
+    c, rt = ui
+    for target in ("Z", "A1"):
+        rt.store.enqueue_message(message(target, to=target, batch_id="batch",
+            **{"from":"PRODUCER"}), "group.md")
+    rt.store.change("Z", PENDING, SENT)
+    rt.store.change("A1", PENDING, "DEFERRED_BUSY", "busy_input_not_empty")
+    items = (await c.get("/api/messages?grouped=true")).json()
+    assert len(items) == 1
+    targets = {m["to_agent"]:m for m in items[0]["targets"]}
+    assert not targets["Z"]["can_recover"]
+    assert targets["A1"]["can_recover"] and targets["A1"]["last_error"] == "busy_input_not_empty"
+    assert (await c.post("/api/messages/A1/mark-delivered")).is_success
+    assert (await c.post("/api/messages/Z/mark-delivered")).status_code == 409
+
+
+async def test_recovery_matrix(ui):
+    c, rt = ui
+    rt.adapter.force_send = AsyncMock(return_value=DeliveryResult(True, R.READY))
+    for i, (status, reason, allowed) in enumerate([
+            ("QUEUED", None, False), ("DELIVERING", None, False), (SENT, None, False),
+            ("REPLIED", None, False), ("DEFERRED_OFFLINE", "session_offline", False),
+            ("DEFERRED_BUSY","busy_generating", False), ("DEFERRED_BUSY","busy_mcp_pending", False),
+            (DEAD, "耗尽", True), ("FAILED_RETRYABLE", "超时", True),
+            (MANUAL, "未确认", True), ("DEFERRED_BUSY","busy_input_not_empty", True)]):
+        mid = f"matrix{i}"
+        add(rt, mid)
+        rt.store.change(mid, PENDING, status, reason)
+        path = "/api/messages/" + mid
+        assert (await c.get(path)).json()["can_recover"] is allowed
+        for mode in ("clear_and_resend", "append_and_send"):
+            result = await c.post(path+"/force-send",json={"mode":mode})
+            assert result.is_success is allowed
+            if allowed:
+                assert rt.store.get(mid)["status"] == SENT
+                rt.store.change(mid, (SENT,), status, reason)
+        assert (await c.post(path+"/mark-delivered")).is_success is allowed
+    assert rt.adapter.force_send.await_count == 8

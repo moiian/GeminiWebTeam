@@ -24,10 +24,24 @@ def draft_blocked(row):
     return row["status"] == "DEFERRED_BUSY" and (row["last_error"] or "").lower() == "busy_input_not_empty"
 
 
+def can_recover(row):
+    return row["status"] in (MANUAL, DEAD, "FAILED_RETRYABLE") or draft_blocked(row)
+
+
+def infer_conversation(db, first_target):
+    recent = db.execute("""SELECT conversation_id FROM messages
+        WHERE status != 'CLEARED' AND (from_agent=? OR to_agent=?)
+        ORDER BY created_at DESC, rowid DESC LIMIT 1""", (first_target, first_target)).fetchone()
+    if not recent:
+        recent = db.execute("""SELECT conversation_id FROM messages WHERE status != 'CLEARED'
+            ORDER BY created_at DESC, rowid DESC LIMIT 1""").fetchone()
+    return recent[0] if recent else "GENERAL"
+
+
 class Letter(BaseModel):
     to: str | list[str]
     producer_mode: str = "directive"
-    conversation: str
+    conversation: str | None = None
     body: str
     type: str = "task_assign"
 
@@ -38,7 +52,7 @@ def routes(rt):
     db = store.db
 
     def archive(row, full=False):
-        item = dict(row)
+        item = dict(row, can_recover=can_recover(row))
         path = Path(item.pop("file_path")).resolve()
         try:
             if not path.is_relative_to((cfg.bus_dir / "archive").resolve()) or path.suffix.lower() != ".md":
@@ -83,8 +97,8 @@ def routes(rt):
             items = [archive(r) for r in rows]
             for item in items:
                 if item["batch_id"]:
-                    item["targets"] = [dict(r) for r in db.execute(
-                        """SELECT message_id,to_agent,status FROM messages WHERE batch_id=?
+                    item["targets"] = [dict(r, can_recover=can_recover(r)) for r in db.execute(
+                        """SELECT message_id,to_agent,status,last_error FROM messages WHERE batch_id=?
                         AND status!='CLEARED' ORDER BY rowid""", (item["batch_id"],))]
             return items
         rows = db.execute("SELECT * FROM messages WHERE " + where +
@@ -96,12 +110,13 @@ def routes(rt):
         targets = list(dict.fromkeys([letter.to] if isinstance(letter.to, str) else letter.to))
         if not letter.body.strip() or not targets or any(k not in cfg.agents for k in targets):
             raise HTTPException(422, "请至少选择一名有效成员并填写正文")
+        conversation = (letter.conversation or "").strip() or infer_conversation(db, targets[0])
         batch = "B-" + uuid.uuid4().hex
         ids = []
         for target in targets:
             mid = "MSG-" + uuid.uuid4().hex
             data = {"id": mid, "from": PRODUCER, "to": target, "batch_id": batch,
-                    "type": letter.type, "conversation": letter.conversation,
+                    "type": letter.type, "conversation": conversation,
                     "producer_mode": letter.producer_mode, "hop_count": 0}
             text = "---\n" + yaml.safe_dump(data, allow_unicode=True) + "---\n" + letter.body + "\n<!-- EOM -->"
             try:
@@ -113,7 +128,7 @@ def routes(rt):
             tmp.write_text(text, encoding="utf8")
             tmp.replace(dest)
             ids.append(mid)
-        return {"id": ids[0], "ids": ids, "batch_id": batch}
+        return {"id": ids[0], "ids": ids, "batch_id": batch, "conversation": conversation}
 
     @router.post("/deadletters/clear")
     async def clear():
@@ -144,8 +159,10 @@ def routes(rt):
     async def force_send(mid: str, request: ForceRequest):
         row = find(mid)
         agent = row["to_agent"]
-        if row["status"] != MANUAL and not draft_blocked(row):
-            raise HTTPException(409, "仅可处置需人工核对或被草稿阻塞的消息")
+        if not can_recover(row):
+            raise HTTPException(409, "状态已经变化，当前消息无需重试")
+        if request.mode == "submit_existing" and row["status"] != MANUAL and not draft_blocked(row):
+            raise HTTPException(409, "当前消息不可直接提交草稿")
         with rt.reserve(agent):
             if not store.change(mid, (row["status"],), "DELIVERING", request.mode):
                 raise HTTPException(409, "消息状态已经变化")
@@ -182,9 +199,7 @@ def routes(rt):
                 row["last_error"] in ("未知 reply_to", "回复任务或发件人不匹配") or
                 row["to_agent"] not in cfg.agents or (row["from_agent"] != "PRODUCER" and row["from_agent"] not in cfg.agents)):
             raise HTTPException(409, "请修正消息并使用新 ID")
-        allowed = (MANUAL, DEAD)
-        if target == SENT and draft_blocked(row):
-            allowed += ("DEFERRED_BUSY",)
+        allowed = (row["status"],) if target == SENT and can_recover(row) else (MANUAL, DEAD)
         if not store.change(mid, allowed, target, "控制台人工操作"):
             raise HTTPException(409, "状态已经变化，请刷新")
         rt.wake.set()
