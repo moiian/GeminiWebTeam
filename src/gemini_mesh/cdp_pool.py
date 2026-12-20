@@ -48,6 +48,7 @@ class Pool:
         return urlsplit(page.url).hostname in self.cfg.selectors["login_url_hints"]
 
     async def collect(self, keys):
+        keys = list(keys)
         return dict(zip(keys, await asyncio.gather(*(self.pages(k) for k in keys))))
 
     async def discover_sessions(self):

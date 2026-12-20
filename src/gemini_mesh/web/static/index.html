@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gemini 协作信箱控制台</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/styles.css">
+<script defer src="/static/app.js"></script>
+</head>
+<body>
+<header><div class="wrap">
+<div class="line"><h1><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#146c62"/><path d="M9 13h22v16H9z M9 13l11 9 11-9" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/></svg>Gemini 协作信箱控制台</h1>
+<span id="engine" class="light">连接中</span><button id="pause">暂停投递</button>
+<div class="grow"></div><div id="stats" class="line"></div></div>
+<div class="line bar"><button id="discover" class="primary">发现已开会话</button><button id="all">发送全部身份词</button><button id="refresh">刷新状态</button><button id="folder">打开归档文件夹</button><button id="settings">设置</button><div class="grow"></div><small id="sync">正在连接本机服务</small></div>
+</div></header>
+<main class="wrap">
+<aside>
+<section><div class="title"><h2>Chrome 实例</h2><button class="text" id="newEndpoint">＋ 新增账号端点</button></div><div id="endpoints"></div></section>
+<section><div class="title"><h2>AI 成员 <small id="size"></small></h2><button class="text" id="newAgent">＋ 添加角色</button></div><div id="agents"></div></section>
+</aside>
+<section class="board">
+<div class="tabs line"><button id="feed" class="selected">通信公告栏</button><button id="queue">待处理与异常 <b id="badge"></b></button><div class="grow"></div><button id="write" class="primary">＋ 快捷发信</button></div>
+<div class="filters line"><select id="task" aria-label="任务"></select><select id="who" aria-label="角色"></select><select id="status" aria-label="状态"><option value="">全部状态</option><option value="pending">进行中</option><option value="sent">已送达</option><option value="error">异常</option></select></div>
+<div id="dead"></div><div id="messages"></div>
+<div class="line pager"><button id="prev">上一页</button><small id="page"></small><button id="next">下一页</button></div>
+</section>
+</main>
+<dialog id="dialog"><div class="title"><h2 id="heading"></h2><button id="close" aria-label="关闭">×</button></div><form id="form"></form></dialog>
+<div id="toast" role="status"></div>
+</body></html>

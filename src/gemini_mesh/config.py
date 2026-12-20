@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from tempfile import NamedTemporaryFile
 import yaml
 
+from .protocol import DEFAULT_REPLY_HINT
+
 
 def require(condition, field):
     if not condition:
@@ -17,6 +19,9 @@ def load(path="config/mesh.yaml"):
     root = path.parent.parent
     cfg = yaml.safe_load(path.read_text("utf-8-sig"))
     r = SimpleNamespace(**cfg["runtime"])
+    r.config_path = path
+    r.reply_hint_template = getattr(r, "reply_hint_template", DEFAULT_REPLY_HINT)
+    require(isinstance(r.reply_hint_template, str) and r.reply_hint_template.strip(), "reply_hint_template")
     for field in ("bus_dir", "db_path", "log_path", "selectors_path"):
         value = getattr(r, field)
         require(isinstance(value, str) and value.strip(), field)
@@ -30,7 +35,7 @@ def load(path="config/mesh.yaml"):
     require(type(delay) in (float, int) and math.isfinite(delay) and delay > 0, "delay")
     require(r.inject_strategy in ("insert_text", "fill", "clipboard_paste"), "inject_strategy")
     r.endpoints, r.agents = cfg["cdp_endpoints"], cfg["agents"]
-    require(r.endpoints and r.agents, "endpoints/agents")
+    require(r.endpoints and isinstance(r.agents, dict), "endpoints/agents")
     ports = set()
     for key, e in r.endpoints.items():
         require(e["host"] in ("localhost", "127.0.0.1"), key)

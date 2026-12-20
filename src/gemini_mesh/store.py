@@ -9,6 +9,7 @@ SENT = "DELIVERED_TO_WEB"
 
 class Store:
     def __init__(self, cfg):
+        self.notify = lambda *args: None
         self.cfg = cfg
         cfg.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(cfg.db_path)
@@ -39,6 +40,8 @@ class Store:
     def event(self, mid, old, new, detail):
         self.db.execute("INSERT INTO delivery_events VALUES(NULL,?,?,?,?,?)",
                         (mid, old, new, detail, time.time()))
+
+        self.notify("message_created" if old is None else "message_updated", mid)
 
     def enqueue_message(self, m, path):
         with self.db:

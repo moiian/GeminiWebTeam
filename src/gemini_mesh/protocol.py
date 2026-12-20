@@ -9,6 +9,14 @@ except ImportError:
 
 import yaml
 
+DEFAULT_REPLY_HINT = "如需回复，请直接调用已挂载的本地文件工具（@Win-MCP / Win_MCP 的 write_file 工具）将完整消息写入 {outbox_dir}，并在 YAML 中填写 reply_to: {message_id}。请直接调用工具，不要未经尝试就声称未挂载 Win_MCP。"
+
+
+def reply_hint(template, bus, message_id):
+    values = {"outbox_dir": str(bus / "outbox"), "message_id": message_id}
+    return re.sub(r"{(outbox_dir|message_id)}", lambda m: values[m[1]], template)
+
+
 TYPES = {"task_assign", "discussion", "review", "deliverable", "ack", "escalation"}
 
 
@@ -44,7 +52,7 @@ def parse(text, cfg):
     return m, body
 
 
-def render(m, body, path, bus):
+def render(m, body, path, bus, reply_hint_template=DEFAULT_REPLY_HINT):
     ref = m["delivery"] == "reference"
     lines = ["[GEMINI-MESH MESSAGE]"]
     for k in ("id", "from", "to", "conversation", "type", "reply_to", "delivery", "hop_count", "max_hops"):
@@ -53,5 +61,5 @@ def render(m, body, path, bus):
         lines.append(f"archive_path: {path.resolve()}")
     lines.extend(f"attachment: {p}" for p in m["attachments"])
     lines.extend(["", "摘要（请读取归档全文）\n" + body[:300] if ref else body, "",
-                  f"如需回复，请通过 Win_MCP 写入 bus/outbox/（{bus / 'outbox'}）并在 YAML 中填写 reply_to: {m['id']}"])
+                  reply_hint(reply_hint_template, bus, m["id"])])
     return "\n".join(lines)

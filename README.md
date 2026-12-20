@@ -1,10 +1,20 @@
-# gemini-mesh 2.0 · Gemini 协作信箱
+# gemini-mesh 2.1 · Gemini 协作信箱
 
 运行在 Windows 11 的本地文件信箱。Win_MCP 写消息，守护进程通过 CDP 投递到人工打开的 Gemini 对话。只有写进信箱的回复会更新状态。程序不读取网页回答，不接管浏览器生命周期。
 
-## 在本机启动
+## 双击启动控制台
 
-本机 .venv 和两份实际配置已就位。以下命令在 PowerShell 执行。已有对应 CDP 端口可跳过 Chrome 启动命令。每个端口使用独立的用户数据目录。
+首次克隆请先按文末说明建立 .venv。双击项目根目录的 `启动协作控制台.bat`，浏览器会在服务就绪后打开 http://127.0.0.1:8765/ 。也可在已激活的环境中执行 `mesh ui` 后手动访问。控制台已包含收件和调度引擎，同一个数据库只运行一个实例。原有 `mesh run` 请先按 Ctrl+C 退出。关闭网页后服务继续运行，在启动窗口按 Ctrl+C 停止。
+
+1. 在 Chrome 实例区配置端口和独立用户数据目录（可选字段 `profile_dir`），点击启动 Chrome。已有端口可以沿用。手动登录并打开已有的目标对话，核对模型、Win_MCP 权限和扩展。
+2. 点击「发现已开会话」，选择会话后绑定到已有或新角色。名称、定位、专属身份词和会话配置保存在本机 config/mesh.yaml，花名册同步更新。界面写回 YAML 会重新排版并移除注释。未配置的角色可以删除。
+3. 点击「刷新状态」检查输入框和工具等待状态。每 30 秒的自动检查只确认端口及标签页在位。「在线」代表已找到页面，「在线空闲」来自上一次精确检查。点击发送身份词前会再次核对。角色专属模板支持 `prompt_template` 指向 prompts 下的 Markdown，界面保存的专属正文优先。
+4. 用「快捷发信」发送消息，在公告栏按任务、角色或状态筛选，点击消息查看全文与事件。暂停时仍会收件和归档，已开始的投递可完成，手动发送身份词仍可用。处理异常前核对目标网页是否已经提交。
+5. 在「设置」中编辑回复提示，可预览或恢复默认。保存会更新 `runtime.reply_hint_template`，从下一次生成信封开始生效。`{outbox_dir}` 和 `{message_id}` 会替换为发件箱绝对路径和当前消息 ID。CLI 在下一次启动时加载新配置。
+
+## 命令行启动
+
+请先准备 .venv 和两份本地配置。以下命令在 PowerShell 执行。已有对应 CDP 端口可跳过 Chrome 启动命令。每个端口使用独立的用户数据目录。
 
 ```powershell
 Set-Location 'D:\AI\Gemini协作信箱'
@@ -13,9 +23,9 @@ Set-Location 'D:\AI\Gemini协作信箱'
 .\scripts\launch_chrome_profile.ps1 -ProfileDir 'D:\AI\ChromeProfiles\mesh2' -Port 9223
 ```
 
-1. 在每个窗口手动登录，确认模型、Win_MCP 和所需扩展，打开已有的目标对话。检查 Win_MCP 能读写项目下的 data/bus。当前未调整 Win_MCP 授权。若使用其他共享路径，同时更新 mesh.yaml 的 bus_dir 及两份角色模板。
+1. 在每个窗口手动登录，确认模型、Win_MCP 和所需扩展，打开已有的目标对话。检查 Win_MCP 能读写项目下的 data/bus。当前未调整 Win_MCP 授权。若使用其他共享路径，请更新 mesh.yaml 的 bus_dir。
 2. 运行 `mesh discover`，根据端口、标题和 URL 核对会话。把 config/mesh.yaml 的两个占位符换成对应的 conversation_id，保留引号。只有一个账号时可把两个不同会话都指向 acct_1 并移除 acct_2。省略 endpoint_id 时会跨端口匹配，重复匹配将暂停投递。只保留实际使用的成员。
-3. 按下节核对 `mesh doctor`。确认后运行 `mesh run`。首次启动会生成 data/bus/roster.json，并立即处理已有队列和 outbox 文件。在对应会话中手动提供 prompts 下的角色模板。Ctrl+C 停止，保留浏览器和消息。改配置后重启守护进程。
+3. 按下节核对 `mesh doctor`。确认后运行 `mesh run`。首次启动会生成 data/bus/roster.json，并立即处理已有队列和 outbox 文件。手动提供角色模板时先替换双花括号变量，或使用控制台自动渲染发送。Ctrl+C 停止，保留浏览器和消息。改配置后重启守护进程。
 4. 另开一个已激活环境的终端，运行 `mesh status` 看数量，`mesh queue` 看未完成消息及错误。无法激活时，用 `.\.venv\Scripts\mesh.exe` 替代 mesh。
 
 ## 实机选择器核对
@@ -38,7 +48,7 @@ doctor 只检查状态，visible 是各选择器可见节点数。候选值均�
 - 归档位于 data/bus/archive/日期/任务号。格式错误持续 10 秒会进入 data/bus/deadletter，旁边有 .error.txt。有效信封的未知成员、越界跳数和重试耗尽记录在数据库 DEAD_LETTER，原文留在归档。纠正协议错误后用新 ID 发送。
 - 同一成员按入库顺序等待，忙碌退避 10、20、30 秒，离线退避 15、30、60 秒，达到上限后按上限继续等待。异常按 15、30、60、120 秒重试，第 5 次失败进入死信。投递确认只代表网页提交，收到有效回信才标记 REPLIED。
 - 中断或提交不确定进入 NEEDS_MANUAL_REVIEW。先核对目标网页中的消息 ID 和草稿。已提交执行 `mesh mark-delivered <消息ID>`，确认没有提交且草稿已处理再执行 `mesh requeue <消息ID>`。尖括号及其内容替换为实际值。重复 ID 文件不会再次投递。
-- 日志 data/logs/mesh.log，SQLite 状态 data/state/mesh.sqlite。阶段记录见 PROGRESS.md。
+- 日志 data/logs/mesh.log，SQLite 状态 data/state/mesh.sqlite。
 
 ## 重建开发环境
 

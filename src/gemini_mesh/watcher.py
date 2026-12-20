@@ -71,6 +71,7 @@ class Watcher(FileSystemEventHandler):
                     dest = destination(self.bus / "deadletter", path.name)
                     os.replace(path, dest)
                     dest.with_suffix(".error.txt").write_text(str(exc), encoding="utf8")
+                    self.store.notify("toast", "格式错误，请检查异常队列")
                     return
                 dest = destination(self.bus / "archive" / date.today().isoformat() /
                                    m["conversation"], path.name)

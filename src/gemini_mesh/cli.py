@@ -84,7 +84,7 @@ def main():
     parser = argparse.ArgumentParser(prog="mesh")
     parser.add_argument("--config", default="config/mesh.yaml")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "discover", "doctor", "status", "queue", "requeue", "mark-delivered"):
+    for name in ("ui", "run", "discover", "doctor", "status", "queue", "requeue", "mark-delivered"):
         command = sub.add_parser(name)
         if name in ("requeue", "mark-delivered"):
             command.add_argument("id")
@@ -99,8 +99,8 @@ def main():
         return
     s = Store(cfg)
     with closing(s.db):
-        if cmd == "run":
-            if any(a["conversation_id"].startswith("REPLACE_WITH") for a in cfg.agents.values()):
+        if cmd in ("run", "ui"):
+            if cmd == "run" and any(a["conversation_id"].startswith("REPLACE_WITH") for a in cfg.agents.values()):
                 parser.error("请先运行 mesh discover 并填写所有 conversation_id")
             with exclusive(cfg):
                 prepare(cfg)
@@ -108,7 +108,11 @@ def main():
                 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                     handlers=[RotatingFileHandler(cfg.log_path, maxBytes=cfg.log_max_bytes,
                         backupCount=cfg.log_backup_count, encoding="utf8")])
-                asyncio.run(online(cfg, cmd, s))
+                if cmd == "ui":
+                    from .web.api import serve
+                    serve(s)
+                else:
+                    asyncio.run(online(cfg, cmd, s))
         elif cmd == "status":
             show(dict(s.db.execute("SELECT status,count(*) FROM messages GROUP BY status")))
         elif cmd == "queue":

@@ -1,0 +1,181 @@
+import asyncio
+import json
+from pathlib import Path
+from shutil import copytree
+from unittest.mock import Mock, AsyncMock
+
+from httpx import ASGITransport, AsyncClient
+import pytest
+import yaml
+
+from conftest import message, raw
+from gemini_mesh.adapters.base import DeliveryResult, ReadyStatus as R
+from gemini_mesh.store import Store, PENDING, MANUAL, DEAD, SENT
+from gemini_mesh.web.api import create_app, serve
+
+
+class MockAdapter:
+    status = R.READY
+
+    def __init__(self):
+        self.deliveries = []
+
+    async def check_ready(self, key):
+        return self.status
+
+    async def deliver(self, key, text):
+        if self.status == R.READY:
+            self.deliveries.append((key, text))
+        return DeliveryResult(self.status == R.READY, self.status)
+
+
+class MockPool:
+    errors = {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+    async def collect(self, endpoints):
+        return {key: [] for key in endpoints}
+
+    async def discover_sessions(self):
+        return []
+
+
+@pytest.fixture
+async def ui(cfg, tmp_path):
+    copytree("prompts", tmp_path / "prompts")
+    store = Store(cfg)
+    app = create_app(store, MockAdapter(), MockPool())
+    try:
+        async with app.router.lifespan_context(app):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+                await client.post("/api/engine/pause")
+                yield client, app.state.runtime
+    finally:
+        store.db.close()
+
+
+def add(rt, mid="sample"):
+    folder = rt.cfg.bus_dir / "archive" / "2026-01-01" / "T"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (mid + ".md")
+    path.write_text(raw(mid), "utf8")
+    rt.store.enqueue_message(message(mid), path)
+
+
+async def test_board(ui):
+    c, rt = ui
+    add(rt)
+    assert (await c.get("/")).status_code == 200
+    assert (await c.get("/api/overview")).json()["counts"]["pending"] == 1
+    assert (await c.get("/api/messages?agent=A1&conversation=T")).json()[0]["preview"] == "正文"
+    assert (await c.get("/api/messages?status=sent")).json() == []
+    full = (await c.get("/api/messages/sample")).json()
+    assert full["body"] == "正文" and full["events"][0]["to_status"] == "QUEUED"
+    assert (await c.get("/api/messages/missing")).status_code == 404
+
+
+async def test_hot_config(ui):
+    c, rt = ui
+    data = dict(endpoint_id="extra", port=9444)
+    assert (await c.post("/api/endpoints", json=data)).is_success
+    agent = dict(agent_id="A2", name="顾问", role="分析", endpoint_id="extra", conversation_id="abc")
+    assert (await c.post("/api/agents", json=agent)).is_success
+    assert (await c.post("/api/agents", json=dict(agent, agent_id="dup"))).status_code == 422
+    agent.update(name="成员", conversation_id="def")
+    assert (await c.put("/api/agents/A2", json=agent)).is_success
+    assert yaml.safe_load(rt.cfg.config_path.read_bytes())["agents"]["A2"]["conversation_id"] == "def"
+    roster = json.loads((rt.cfg.bus_dir / "roster.json").read_text("utf8"))
+    assert roster[-1] == {"agent_id":"A2", "name":"成员", "role":"分析"}
+    assert (await c.delete("/api/agents/A2")).is_success
+    assert "A2" not in rt.cfg.agents
+
+
+async def test_prompt(ui):
+    c, rt = ui
+    assert (await c.get("/api/agents/Z/prompt")).is_success
+    fields = "agent_id agent_name agent_role outbox_dir roster_path peers_summary".split()
+    text = " ".join("{{"+f+"}}" for f in fields)
+    assert (await c.put("/api/agents/Z/prompt", json={"prompt": text})).is_success
+    assert "已发送" in (await c.post("/api/agents/Z/send-prompt")).json()["Z"]
+    k, payload = rt.adapter.deliveries[0]
+    assert k == "Z" and all(v in payload for v in ("A1","产品大脑 Z","需求分析","outbox","roster.json"))
+    assert "{{" not in payload
+    rt.adapter.status = R.BUSY_INPUT_NOT_EMPTY
+    assert "忙碌" in (await c.post("/api/agents/Z/send-prompt")).json()["Z"]
+    assert len(rt.adapter.deliveries) == 1
+
+
+async def test_pause_ingest_and_resume(ui):
+    c, rt = ui
+    letter = {"from":"Z","to":"A1","conversation":"TEST","body":"只发一次"}
+    mid = (await c.post("/api/messages/send", json=letter)).json()["id"]
+    async with asyncio.timeout(5):
+        while not rt.store.get(mid):
+            await asyncio.sleep(.04)
+    assert rt.store.get(mid)["status"] == "QUEUED" and not rt.adapter.deliveries
+    assert not (await c.post("/api/engine/resume")).json()["paused"]
+    async with asyncio.timeout(2):
+        while rt.store.get(mid)["status"] != SENT:
+            await asyncio.sleep(.02)
+    assert len(rt.adapter.deliveries) == 1
+
+
+async def test_manual_and_events(ui):
+    c, rt = ui
+    stream = rt.stream()
+    await anext(stream)
+    add(rt)
+    assert "message_created" in await anext(stream)
+    rt.store.change("sample", PENDING, MANUAL)
+    assert "message_updated" in await anext(stream)
+    await stream.aclose()
+    assert (await c.post("/api/messages/sample/requeue")).json()["status"] == "QUEUED"
+    rt.store.change("sample", PENDING, DEAD)
+    assert (await c.post("/api/messages/sample/mark-delivered")).json()["status"] == SENT
+    assert rt.store.get("sample")["status"] == SENT
+
+
+async def test_presence_no_dom(ui):
+    c, rt = ui
+    page = Mock()
+    page.is_closed.return_value = False
+    rt.pool.collect = AsyncMock(return_value={"acct_1":[page],"acct_2":None})
+    rt.pool.identify = Mock(return_value=rt.cfg.agents["Z"]["conversation_id"])
+    await rt.presence()
+    assert rt.states["Z"].state == "ONLINE"
+    page.evaluate.assert_not_called()
+    page.locator.assert_not_called()
+
+
+async def test_local_only(ui):
+    c, rt = ui
+    for host in ("0.0.0.0", "192.168.1.1", "example.org"):
+        with pytest.raises(ValueError):
+            serve(rt.store, host)
+    assert (await c.post("/api/engine/resume", headers={"origin":"https://outside.invalid"})).status_code == 403
+    assert (await c.get("/api/overview", headers={"host":"outside.invalid"})).status_code == 403
+    assert (await c.post("/api/endpoints", json={"endpoint_id":"abc", "port":9999, "host":"0.0.0.0"})).status_code == 422
+
+
+async def test_reply_settings_live(ui):
+    from gemini_mesh.protocol import DEFAULT_REPLY_HINT
+
+    c, rt = ui
+    add(rt)
+    row = rt.store.get("sample")
+    settings = (await c.get("/api/settings")).json()
+    assert settings["reply_hint_template"] == DEFAULT_REPLY_HINT
+    text = rt.engine.payload(row)
+    assert "@Win-MCP / Win_MCP 的 write_file 工具" in text
+    assert "reply_to: sample" in text and settings["outbox_dir"] in text
+    custom = "写入 {outbox_dir}\nreply_to: {message_id}"
+    assert (await c.put("/api/settings", json={"reply_hint_template":custom})).is_success
+    assert rt.engine.payload(row).endswith(f"写入 {rt.cfg.bus_dir / 'outbox'}\nreply_to: sample")
+    assert yaml.safe_load(rt.cfg.config_path.read_bytes())["runtime"]["reply_hint_template"] == custom
+    assert (await c.put("/api/settings", json={"reply_hint_template":" "})).status_code == 422
+    assert rt.cfg.reply_hint_template == custom

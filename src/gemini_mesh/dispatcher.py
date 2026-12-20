@@ -13,6 +13,8 @@ class Dispatcher:
     def __init__(self, store, adapter, wake):
         self.store, self.adapter, self.wake = store, adapter, wake
         self.active = {}
+        self.paused = False
+        self.reserved = set()
 
     def payload(self, row):
         cfg = self.store.cfg
@@ -24,10 +26,12 @@ class Dispatcher:
         m.update(hop_count=row["hop_count"], max_hops=row["max_hops"])
         if row["delivery_mode"] == "reference":
             m["delivery"] = "reference"
-        return render(m, body, path, cfg.bus_dir)
+        return render(m, body, path, cfg.bus_dir, cfg.reply_hint_template)
 
     async def send(self, row):
         mid, agent = row["message_id"], row["to_agent"]
+        if self.paused or agent in self.reserved:
+            return
         if row["hop_count"] > row["max_hops"] or agent not in self.store.cfg.agents:
             self.store.change(mid, PENDING, DEAD, "跳数或目标无效")
             return
@@ -63,9 +67,9 @@ class Dispatcher:
                         del self.active[agent]
                         task.result()
                 next_at = None
-                for row in self.store.heads():
+                for row in ([] if self.paused else self.store.heads()):
                     agent = row["to_agent"]
-                    if agent in self.active:
+                    if agent in self.active or agent in self.reserved:
                         continue
                     due = row["next_retry_at"] or 0
                     if due > time.time():
