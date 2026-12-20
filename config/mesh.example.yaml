@@ -1,0 +1,38 @@
+runtime:
+  bus_dir: "./data/bus"
+  db_path: "./data/state/mesh.sqlite"
+  log_path: "./data/logs/mesh.log"
+  log_max_bytes: 5242880          # 5 MB
+  log_backup_count: 5
+  selectors_path: "./config/selectors.json"
+  inject_strategy: "insert_text"  # 可选: insert_text | fill | clipboard_paste
+  inline_max_chars: 3000          # 超过自动降级为 reference
+  inline_max_lines: 40
+  default_max_hops: 12
+  fallback_scan_interval_sec: 30  # 低频兜底扫盘间隔，不得低于 30s
+  ready_double_check_delay_sec: 1.5
+
+cdp_endpoints:
+  acct_1:
+    label: "Google Pro Account 1"
+    host: "127.0.0.1"
+    port: 9222
+  acct_2:
+    label: "Google Pro Account 2"
+    host: "127.0.0.1"
+    port: 9223
+
+agents:
+  Z:
+    name: "产品大脑 Z"
+    role: "需求分析、任务拆分、审查整合与最终决策"
+    adapter: "gemini_web"
+    endpoint_id: "acct_1"         # 可选；省略时跨所有 cdp_endpoints 自动发现
+    conversation_id: "REPLACE_WITH_CONVERSATION_ID"
+  A1:
+    name: "顾问 A1"
+    role: "独立研究、架构分析与方案质疑"
+    adapter: "gemini_web"
+    endpoint_id: "acct_2"
+    conversation_id: "REPLACE_WITH_CONVERSATION_ID"
+
